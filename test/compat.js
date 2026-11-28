@@ -86,7 +86,7 @@ run('mt.cmds', function () { mt.cmds(); }, ['── 运行状态 ──', '─�
   '| mt.ps({secs, ns, all, sort}) | SHOW PROCESSLIST ', 'mt.config({showCmd: false})', "mt.help('ps') 看某个命令的详细用法"]);
 // 每个命令都有中英文的详细帮助
 var ALL_CMDS = ['host', 'latency', 'desc', 'planCache', 'check', 'ps', 'slow', 'top', 'locks', 'txns', 'repl', 'dbs', 'colls', 'frag', 'idx', 'unusedIdx', 'dupIdx', 'builds',
-  'explain', 'explainLog', 'logQuery', 'conns', 'oplog', 'status', 'cache', 'ttl', 'log', 'vars', 'engine', 'qstats', 'rsconf', 'profile', 'shards', 'balancer', 'pool', 'users', 'mem', 'cursors', 'flow', 'initialSync', 'concern', 'elections', 'conflicts', 'cmdstats', 'hot'];
+  'explain', 'explainLog', 'logQuery', 'conns', 'oplog', 'status', 'cache', 'ttl', 'log', 'vars', 'engine', 'qstats', 'rsconf', 'profile', 'shards', 'balancer', 'pool', 'users', 'mem', 'cursors', 'flow', 'initialSync', 'concern', 'elections', 'conflicts', 'cmdstats', 'hot', 'bigops'];
 run('mt.help each command', function () {
   var bad = [];
   ['zh', 'en'].forEach(function (lang) {
@@ -99,7 +99,7 @@ run('mt.help each command', function () {
   });
   mt.config({ lang: 'zh' });
   print(bad.length ? 'bad: ' + bad.join(' ') : 'all ' + ALL_CMDS.length + ' ok');
-}, ['all 45 ok']);
+}, ['all 46 ok']);
 run('mt.help one', function () { mt.help('mt.slow()'); mt.cmds('ps'); }, ['mt.slow() — 慢查询（profiler）    MySQL: mysql.slow_log', '用法：', '选项：', '输出：', '说明：', '另见：mt.explainLog()',
   'mt.ps() — 正在执行的操作', 'opid          操作 ID']);
 run('mt.help unknown', function () { mt.help('nope'); }, ["没有叫 nope 的命令。可以看：'host'、'mem'、'vars'"]);
@@ -680,19 +680,75 @@ run('mt.hot history injected', function () {
     c(3, { applyOps: [u('A')], prepare: true }), c(3, { commitTransaction: 1 }),                          // 跨分片事务，提交了
     c(4, { applyOps: [u('A')], prepare: true }), c(4, { abortTransaction: 1 }),                           // 回滚了
     c(5, { applyOps: [u('A'), u('B')], prepare: true }),                                                  // 没看到提交
+    Object.assign(c(6, { applyOps: [u('A'), u('B')] }), { multiOpType: 1 }),                              // 8.0 的批量写入，不是事务
     x({ op: 'u', ns: 'shop.inv', o2: {}, o: {} })];                                                       // 看不出是哪个文档
   var hh = function (opt) { return capOut(function () { mt.hot('shop', Object.assign({ history: true, interval: 0, showCmd: false, _ops: [], _oplog: log, _now: now }, opt)); }); };
   var out = hh({});
-  print(/\n +seconds: 30\n *oplogEntries: 18\n +events: 8\n +events\/s: 0\.27\n +documents: 2\n +top1%: 75\n/.test(out) && /\n +maxPerDoc: 6\n/.test(out) ? 'ok head' : out);
-  print(/\| shop\.inv \| A +\| +6 \| +75 \| +0\.2 \|/.test(out) && /\| shop\.inv \| B +\| +2 \| +25 \| +0\.07 \|/.test(out) && !/\| other\.c /.test(out) ? 'ok rows' : out);
+  print(/\n +seconds: 30\n *oplogEntries: 19\n +events: 10\n +events\/s: 0\.33\n +documents: 2\n +top1%: 70\n/.test(out) && /\n +maxPerDoc: 7\n/.test(out) ? 'ok head' : out);
+  print(/\| shop\.inv \| A +\| +7 \| +70 \| +0\.23 \|/.test(out) && /\| shop\.inv \| B +\| +3 \| +30 \| +0\.1 \|/.test(out) && !/\| other\.c /.test(out) ? 'ok rows' : out);
   print(out.indexOf('注意：其中 4 次写入来自 3 个事务（applyOps 展开）') >= 0 && out.indexOf('注意：2 次写入属于还没看到提交的事务') >= 0 &&
     out.indexOf('注意：1 条 oplog 看不出改的是哪个文档，没有算进来') >= 0 && out.indexOf('主节点') < 0 ? 'ok txn notes' : out);
   var w = hh({ op: 'write' });
-  print(/\n +events: 11\n/.test(w) && /\| shop\.inv \| B +\| +3 \| .*\| u 2, d 1 \|/.test(w) && /\| shop\.inv \| D +\| +1 \| .*\| i 1 +\|/.test(w) ? 'ok write' : w);
+  print(/\n +events: 13\n/.test(w) && /\| shop\.inv \| B +\| +4 \| .*\| u 3, d 1 \|/.test(w) && /\| shop\.inv \| D +\| +1 \| .*\| i 1 +\|/.test(w) ? 'ok write' : w);
   var ev = hh({ maxEvents: 3 }), en = hh({ maxEntries: 2 });
   print(/\n +events: 3\n/.test(ev) && ev.indexOf('注意：写入数到了 maxEvents（3）就停了') >= 0 ? 'ok maxEvents' : ev);
   print(/\n *oplogEntries: 2\n +events: 2\n/.test(en) && en.indexOf('注意：读到 maxEntries（2 条）就停了，只覆盖了') >= 0 ? 'ok maxEntries' : en);
 }, ['ok head', 'ok rows', 'ok txn notes', 'ok write', 'ok maxEvents', 'ok maxEntries']);
+// mt.bigops：profiler / 慢日志里返回多的读（真实的，库名带随机数），各种情况用 _recs / _oplog 直接给记录；写的部分 4.4 起
+run('mt.bigops profile', function () {
+  var bn = 'mtbg' + Math.floor(Math.random() * 1000), bd = db.getSiblingDB(bn), big = new Array(200 * 1024 + 1).join('x');
+  for (var i = 0; i < 12; i++) bd.docs.insertOne({ _id: i, cat: i % 2, b: big });
+  bd.runCommand({ profile: 1, slowms: 0 });
+  bd.docs.find({ cat: 1 }).toArray();                     // 6 条，1.2 MB
+  bd.docs.find({}).batchSize(4).toArray();                // find + getMore，各 800 KB
+  for (var j = 0; j < 10; j++) bd.docs.findOne({ _id: j });
+  bd.runCommand({ profile: 0, slowms: 100 });
+  var out = capOut(function () { mt.bigops(bn); });
+  print(out.indexOf('-- each db: system.profile.find().sort({$natural: -1}).limit(...)') === 0 && out.indexOf('── 最近 10 分钟记录下来的大读（单条 1.0 MB 以上） ──') >= 0 ? 'ok title' : out);
+  print(new RegExp('\\| ' + bn + '\\.docs \\| find +\\| \\{cat: \\?\\} \\| 1\\.2 MB \\| response \\| +\\d+ \\| +6 \\| +200\\.\\d KB \\|').test(out) ? 'ok single' : out);
+  print(/\| \{\} +\| response \| (find, getMore|getMore, find) \| +4 \| .*\| 2\.3 MB \|/.test(out) && /\| \{_id: \?\} \| response \| find +\| +10 \| 200\.\d KB \| .*\| 2\.0 MB \|/.test(out) ? 'ok sum' : out);
+  print(out.indexOf('注意：来源：profiler（' + bn) >= 0 && out.indexOf('只记录慢操作') >= 0 ? 'ok notes' : out);
+  if (hideOk) {   // 4.4 之前 getLog 每行只有前 512 个字符，reslen 可能被截掉
+    bd.runCommand({ profile: 0, slowms: 0 }); bd.docs.find({ cat: 0 }).toArray(); bd.runCommand({ profile: 0, slowms: 100 });
+    var lg = capOut(function () { mt.bigops(bn + '.docs', { source: 'log', showCmd: false }); });
+    print(/\| find +\| \{cat: \?\} \| 1\.2 MB \| response \|/.test(lg) && lg.indexOf('注意：来源：慢日志') >= 0 ? 'ok log' : lg);
+  } else print('ok log');
+  bd.dropDatabase();
+}, ['ok title', 'ok single', 'ok sum', 'ok notes', 'ok log']);
+run('mt.bigops injected', function () {
+  var now = new Date(), MB = 1048576, rec = function (cmd, reslen, nret, disk, orig) {
+    var r = { ts: now, ns: 'shop.o', op: 'query', command: cmd, responseLength: reslen, nreturned: nret, millis: 5, appName: 'rpt' };
+    if (disk) r.storage = { data: { bytesRead: disk } };
+    if (orig) r.originatingCommand = orig;
+    return r;
+  };
+  var recs = [rec({ find: 'o', filter: { st: 'x' } }, 3 * MB, 300, 5 * MB), rec({ getMore: 1, collection: 'o' }, 2 * MB, 200, 0, { find: 'o', filter: { st: 'y' } }),
+    rec({ aggregate: 'o', pipeline: [{ $match: { day: 1 } }], cursor: {} }, 0.4 * MB, 4), rec({ aggregate: 'o', pipeline: [{ $match: { day: 2 } }], cursor: {} }, 0.4 * MB, 4),
+    rec({ aggregate: 'o', pipeline: [{ $match: { day: 3 } }], cursor: {} }, 0.4 * MB, 4), rec({ find: 'o', filter: { a: 1 } }, 1000, 1)];
+  var out = capOut(function () { mt.bigops({ showCmd: false, _recs: recs }); });
+  print(/\| shop\.o \| find +\| \{st: \?\} +\| 5\.0 MB \| diskRead +\| +5 \| +300 \| +\| rpt \|/.test(out) && /\| shop\.o \| find +\| \{st: \?\} +\| 3\.0 MB \| response +\| +5 \| +300 \| +10\.2 KB \| rpt \|/.test(out) &&
+    /\| shop\.o \| getMore \| \{st: \?\} +\| 2\.0 MB \| response +\| +5 \| +200 \| +10\.2 KB \| rpt \|/.test(out) ? 'ok singles' : out);
+  print(/\| shop\.o \| \{day: \?\} \| response +\| aggregate +\| +3 \| 409\.6 KB \| 409\.6 KB \| 1\.2 MB \|/.test(out) && /\| shop\.o \| \{st: \?\} +\| response +\| find, getMore \| +2 \| +2\.5 MB \|/.test(out) &&
+    /\| shop\.o \| \{st: \?\} +\| diskRead +\| find +\| +1 \|/.test(out) && !/\{a: \?\}/.test(out) ? 'ok sums' : out);
+  var hi = capOut(function () { mt.bigops({ showCmd: false, _recs: recs, minMB: 4 }); });
+  print(/没有合计 4\.0 MB 以上的/.test(hi) === false && /\| diskRead \|/.test(hi) && !/\| response \|/.test(hi.split('── 按集合')[0]) ? 'ok minMB' : hi);
+  var t0 = Math.floor(now.getTime() / 1000) - 10, k = 0, e = function (op, ns, id, key, size, txn) { k++; return { ts: Timestamp(t0, k), op: op, ns: ns, id: id, k: key, txn: !!txn, size: size }; };
+  var log = [e('i', 'shop.w', 1, null, 2 * MB), e('u', 'shop.w', 1, '_id', 3 * MB), e('u', 'shop.w', 1, '$v', 40), e('u', 'shop.w', 2, '$v', 1.5 * MB), e('d', 'shop.w', 1, null, 20),
+    Object.assign(e('c', 'admin.$cmd', null, null, 5 * MB), { items: [{ op: 'i', ns: 'shop.w', id: 5, k: null, size: 1.2 * MB }, { op: 'u', ns: 'shop.w', id: 6, k: '$v', size: 30 }] }),   // 事务 / 批量插入
+    e('i', 'other.c', 9, null, 6 * MB), e('n', '', null, null, 30)];
+  var w = capOut(function () { mt.bigops('shop', { showCmd: false, _recs: [], history: true, _oplog: log, _now: now }); });
+  print(/\n *oplogEntries: 8\n +writes: 6\n +bytes: 7\.7 MB\n/.test(w) ? 'ok write head' : w);
+  print(/\| shop\.w \| 1 +\| replacementDoc +\| 3\.0 MB \|/.test(w) && /\| shop\.w \| 1 +\| insertDoc +\| 2\.0 MB \|/.test(w) && /\| shop\.w \| 2 +\| oplogUpdatePayload \| 1\.5 MB \|/.test(w) && /\| shop\.w \| 5 +\| insertDoc +\| 1\.2 MB \|/.test(w) && !/other\.c/.test(w) ? 'ok write rows' : w);
+  print(w.indexOf('注意：oplogUpdatePayload 是 oplog 里 update 的修改内容，不是写盘的量') >= 0 && w.indexOf('注意：其中 2 次写入在 applyOps 里') >= 0 ? 'ok write notes' : w);
+}, ['ok singles', 'ok sums', 'ok minMB', 'ok write head', 'ok write rows', 'ok write notes']);
+run('mt.bigops history', function () {
+  var bn = 'mtbw' + Math.floor(Math.random() * 1000), bd = db.getSiblingDB(bn), big = new Array(1100 * 1024 + 1).join('y');
+  bd.w.insertOne({ _id: 1, b: big }); bd.w.replaceOne({ _id: 1 }, { _id: 1, b: big, v: 2 }); bd.w.updateOne({ _id: 1 }, { $set: { v: 3 } });
+  var out = capOut(function () { mt.bigops(bn, { history: true, showCmd: false }); });
+  if (hideOk) print(new RegExp('\\| ' + bn + '\\.w \\| 1 +\\| replacementDoc \\| 1\\.1 MB \\|').test(out) && new RegExp('\\| ' + bn + '\\.w \\| 1 +\\| insertDoc +\\| 1\\.1 MB \\|').test(out) && /\n +writes: 3\n/.test(out) ? 'ok oplog sizes' : out);
+  else print(out.indexOf('4.4 起才能在服务端算 oplog 条目的大小') >= 0 ? 'ok oplog sizes' : out);
+  bd.dropDatabase();
+}, ['ok oplog sizes']);
 // mt.rsconf：测试用的单节点副本集，一个成员、一票：没有可选的列，也没有提示
 run('mt.rsconf', function () { mt.rsconf(); }, [
   '-- rs.conf(); rs.status(); db.adminCommand({getDefaultRWConcern: 1})', 'set: rs0', 'version: ', 'protocolVersion: 1', 'chainingAllowed: true',

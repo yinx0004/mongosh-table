@@ -368,19 +368,20 @@ mt.config({tz: '+08:00', limit: 100})        // change them for this session
 +------------------------------+------------------------------------------+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+
 
 ── Slow queries and plans ──
-+-------------------------+-----------------------------------+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+
-| command                 | mysql                             | description                                                                                                                                                                                                           |
-+-------------------------+-----------------------------------+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+
-| mt.slow({ms, ns, sort}) | mysql.slow_log                    | Slow operations from system.profile; current db unless you pass 'db'; ms = minimum milliseconds, ns = collection, sort: 'desc' newest first (default) / 'asc' / 'ms' slowest first                                    |
-| mt.profile('db')        | SHOW VARIABLES LIKE 'slow_query%' | Profiler settings: each database's level and filter, how much system.profile holds and how far back; slowms and sampleRate are instance-wide; all databases by default, or pass 'db'                                  |
-| mt.qstats({interval})   | SHOW STATUS LIKE 'Handler%'       | Query efficiency: keys and documents examined, documents returned, examined per returned, collection scans, in-memory sorts, write conflicts, plan cache hits; interval = seconds to sample, 0 = totals since startup |
-| mt.cmdstats({groupBy})  | SHOW STATUS LIKE 'Com_%'          | Commands per second, failures and share by command; groupBy: 'category' sums by category                                                                                                                              |
-| mt.log({n, grep, sev})  | performance_schema.error_log      | Recent log lines (getLog); n = lines, grep = text or regex, sev: 'W' = warnings and worse, startup = startup warnings                                                                                                 |
-| mt.explain(cursor)      | EXPLAIN [ANALYZE]                 | Query plan as a table: index, rows scanned and returned, and time per stage; flags full scans and in-memory sorts; plan only by default, nothing runs; analyze: true runs it for rows scanned and time                |
-| mt.explainLog(n | line) | EXPLAIN on a slow log query       | Explain a query from a slow log: first what the log recorded about the real run, then the current plan, noting if the plan changed; n is a row of mt.slow() / mt.log(), or pass a whole log line or a command         |
-| mt.logQuery(n | line)   | slow log → SQL                    | Turn a query from a slow log into a mongosh statement you can run (nothing runs), keeping the types                                                                                                                   |
-| mt.planCache('coll')    | performance_schema digests        | Plan cache of a collection: the cached plan per query shape, whether it is active, works; hash filters by queryHash / planCacheKey                                                                                    |
-+-------------------------+-----------------------------------+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+
++----------------------------+------------------------------------+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+
+| command                    | mysql                              | description                                                                                                                                                                                                           |
++----------------------------+------------------------------------+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+
+| mt.slow({ms, ns, sort})    | mysql.slow_log                     | Slow operations from system.profile; current db unless you pass 'db'; ms = minimum milliseconds, ns = collection, sort: 'desc' newest first (default) / 'asc' / 'ms' slowest first                                    |
+| mt.profile('db')           | SHOW VARIABLES LIKE 'slow_query%'  | Profiler settings: each database's level and filter, how much system.profile holds and how far back; slowms and sampleRate are instance-wide; all databases by default, or pass 'db'                                  |
+| mt.qstats({interval})      | SHOW STATUS LIKE 'Handler%'        | Query efficiency: keys and documents examined, documents returned, examined per returned, collection scans, in-memory sorts, write conflicts, plan cache hits; interval = seconds to sample, 0 = totals since startup |
+| mt.cmdstats({groupBy})     | SHOW STATUS LIKE 'Com_%'           | Commands per second, failures and share by command; groupBy: 'category' sums by category                                                                                                                              |
+| mt.bigops('ns', {history}) | sys.statement_analysis (rows_sent) | Reads and writes that move a lot of data: reads in the profiler or slow log that returned or read from disk a lot, summed by query shape; history adds large writes in the oplog (4.4+)                               |
+| mt.log({n, grep, sev})     | performance_schema.error_log       | Recent log lines (getLog); n = lines, grep = text or regex, sev: 'W' = warnings and worse, startup = startup warnings                                                                                                 |
+| mt.explain(cursor)         | EXPLAIN [ANALYZE]                  | Query plan as a table: index, rows scanned and returned, and time per stage; flags full scans and in-memory sorts; plan only by default, nothing runs; analyze: true runs it for rows scanned and time                |
+| mt.explainLog(n | line)    | EXPLAIN on a slow log query        | Explain a query from a slow log: first what the log recorded about the real run, then the current plan, noting if the plan changed; n is a row of mt.slow() / mt.log(), or pass a whole log line or a command         |
+| mt.logQuery(n | line)      | slow log → SQL                     | Turn a query from a slow log into a mongosh statement you can run (nothing runs), keeping the types                                                                                                                   |
+| mt.planCache('coll')       | performance_schema digests         | Plan cache of a collection: the cached plan per query shape, whether it is active, works; hash filters by queryHash / planCacheKey                                                                                    |
++----------------------------+------------------------------------+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+
 
 ── Storage and indexes ──
 +--------------------+----------------------------------+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+
@@ -1014,6 +1015,87 @@ Here a client is placing orders: inserts, lookups by customer, status updates, a
 - `failed` counts commands that returned an error. A duplicate key in a write is a `writeErrors` entry while the command itself succeeds, so it is not `failed`. Versions differ in what they count: on 3.6 an `aggregate` that errors while running is not counted as failed; on 8.0 a `find` with a wrongly typed argument adds to neither `total` nor `failed`.
 - 3.6 and 4.4 list only the commands used since startup, 5.0+ list them all (hundreds); by default only the ones that ran in between are shown.
 - When the two samples came from different nodes or the server restarted in between, the cumulative values from the second sample are shown, with the reason at the top; commands whose counters went down are left out and listed at the end.
+
+### mt.bigops(): reads and writes that move a lot of data
+
+Which queries return or read from disk a lot at once, and which writes put large documents into the oplog. In MySQL terms, `sys.statement_analysis` sorted by `rows_sent`.
+
+```js
+mt.bigops()                            // reads of 1 MB or more in the profiler / slow log of the last 10 minutes, and totals by query shape
+mt.bigops('shop', {minMB: 4})          // one database or collection, 4 MB threshold
+mt.bigops({source: 'log'})             // the slow log only (by default the profiler is used when it has records)
+mt.bigops({history: true})             // also large writes in the last 30 s of the oplog (4.4+)
+```
+
+| Part | Source | Meaning |
+|---|---|---|
+| Large reads | the profiler or the slow log, one at a time (same rules as `mt.conflicts()`) | each one of `minMB` or more: `size`, `sizeType` (`response` is what was returned to the client, `responseLength` / `reslen`; `diskRead` is what was read from disk into the cache, `storage.data.bytesRead`, index pages included, not document size), `op`, `shape`, `ms`, `nreturned`, `avgResultBytes` (`response` only), `app` |
+| Totals by shape | same, all records | summed by collection, shape and `sizeType`, those totalling `minMB` or more: `ops`, `count`, `avg`, `max`, `total`; small but frequent ones show up too; a `getMore` counts toward the shape of the command that opened its cursor; different `sizeType`s are never added together |
+| Large writes (`{history: true}`) | the last `seconds` seconds of the oplog, sized on the server with `$bsonSize` in an `aggregate` (4.4+) | the header is the total size of inserts and updates in the period and per second; each one of `minMB` or more is listed, then totals by collection and kind. `sizeType`: `insertDoc` (the whole inserted document), `replacementDoc` (a whole replacement), `oplogUpdatePayload` (the change an update records in the oplog) |
+
+Here a report job (report-job) pulls 2 MB per `getMore` of an aggregation, over a hundred MB in 10 minutes, and an import job (import-job) keeps writing 1.5 MB attachments, inserting them and then replacing each one in full:
+
+```
+> mt.bigops('shop', {history: true, limit: 5})
+-- each db: system.profile.find().sort({$natural: -1}).limit(...); local.oplog.rs.aggregate([{$match: {ts: {$gte: now - 30s}}}, {$limit: 50000}, {$project: {..., size: {$bsonSize: '$o'}}}])
+── large reads recorded in the last 10 minutes (1.0 MB or more each) ──
++-------------------------+-------------+---------+----------+--------+----------+----+-----------+----------------+------------+
+| ts                      | ns          | op      | shape    | size   | sizeType | ms | nreturned | avgResultBytes | app        |
++-------------------------+-------------+---------+----------+--------+----------+----+-----------+----------------+------------+
+| 2026-11-28 15:48:56.998 | shop.orders | getMore | {day: ?} | 2.0 MB | response | 21 |      1000 |         2.0 KB | report-job |
+| 2026-11-28 15:48:56.407 | shop.orders | getMore | {day: ?} | 2.0 MB | response | 21 |      1000 |         2.0 KB | report-job |
+| 2026-11-28 15:48:55.792 | shop.orders | getMore | {day: ?} | 2.0 MB | response | 31 |      1000 |         2.0 KB | report-job |
+| 2026-11-28 15:48:55.080 | shop.orders | getMore | {day: ?} | 2.0 MB | response | 48 |      1000 |         2.0 KB | report-job |
+| 2026-11-28 15:48:53.887 | shop.orders | getMore | {day: ?} | 2.0 MB | response | 23 |      1000 |         2.0 KB | report-job |
++-------------------------+-------------+---------+----------+--------+----------+----+-----------+----------------+------------+
+5 rows in set  (showing the first 5 of 56 rows)
+
+── by collection and query shape (1.0 MB or more in total) ──
++-------------+---------------------+----------+---------------+-------+----------+----------+----------+
+| ns          | shape               | sizeType | ops           | count | avg      | max      | total    |
++-------------+---------------------+----------+---------------+-------+----------+----------+----------+
+| shop.orders | {day: ?}            | response | getMore       |    56 |   1.9 MB |   2.0 MB | 107.7 MB |
+| shop.orders | {status: ?, day: ?} | response | getMore, find |     5 | 340.8 KB | 374.8 KB |   1.7 MB |
++-------------+---------------------+----------+---------------+-------+----------+----------+----------+
+2 rows in set
+Note: source: the profiler (shop (level 1, slowms 20)); read 67 entries newest first, 67 of them in this period, the oldest at 2026-11-28 15:48:32.060
+Note: profiler level 1 and the slow log record only slow operations (subject to sampleRate and filter too): reads that return a lot but are fast are not here
+
+── large writes in the last 30 s of the oplog (1.0 MB or more each) ──
+        from: 2026-11-28 15:48:31
+          to: 2026-11-28 15:49:01
+     seconds: 30
+oplogEntries: 63
+      writes: 62
+       bytes: 55.5 MB
+     bytes/s: 1.9 MB
+
++---------------------+------------------+--------+----------------+--------+
+| ts                  | ns               | _id    | sizeType       | size   |
++---------------------+------------------+--------+----------------+--------+
+| 2026-11-28 15:48:43 | shop.attachments | att-11 | replacementDoc | 1.5 MB |
+| 2026-11-28 15:48:45 | shop.attachments | att-13 | replacementDoc | 1.5 MB |
+| 2026-11-28 15:48:47 | shop.attachments | att-15 | replacementDoc | 1.5 MB |
+| 2026-11-28 15:48:49 | shop.attachments | att-17 | replacementDoc | 1.5 MB |
+| 2026-11-28 15:48:51 | shop.attachments | att-19 | replacementDoc | 1.5 MB |
++---------------------+------------------+--------+----------------+--------+
+5 rows in set  (showing the first 5 of 37 rows)
+
+── by collection and kind (1.0 MB or more in total) ──
++------------------+----------------+-------+--------+--------+---------+
+| ns               | sizeType       | count | avg    | max    | total   |
++------------------+----------------+-------+--------+--------+---------+
+| shop.attachments | insertDoc      |    25 | 1.5 MB | 1.5 MB | 37.5 MB |
+| shop.attachments | replacementDoc |    12 | 1.5 MB | 1.5 MB | 18.0 MB |
++------------------+----------------+-------+--------+--------+---------+
+2 rows in set
+Note: reading the oplog costs the primary too; you can run it on a secondary (its oplog is the same)
+```
+
+- **Read-only**: it reads `system.profile` (newest first by `$natural`, with limits) and `getLog`, and with `{history: true}` runs one `aggregate` on the oplog that brings back only sizes and keys, not contents; it never turns on the profiler or changes log levels.
+- **Only slow operations are recorded**: profiler level 1 and the slow log follow `slowms` (plus `sampleRate` and `filter`), so reads that return a lot but are fast are not here. The example above had `slowms` at 20, which is why every report `getMore` was recorded; at the default 100 fewer would be. Before 4.4, `getLog` keeps only the first 512 characters of each line, so with a long command the `reslen` and duration at the end are cut off.
+- **Write sizes**: `oplogUpdatePayload` is not the bytes written to disk; a change of a few dozen bytes may land on a very large document. Transactions and, from 8.0, batched inserts are written as `applyOps`; each item is sized on its own, and cross-shard transactions count as written at prepare, whether or not they committed. The server reads the oplog by time only and stops after `maxEntries` (50000 by default) entries; it costs the primary too, so you can run it on a secondary. The oplog cannot be read through mongos.
+- Must run on a mongod.
 
 ### mt.explain(): query plans
 
