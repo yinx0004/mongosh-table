@@ -360,7 +360,7 @@ mt.config({tz: '+08:00', limit: 100})        // change them for this session
 | mt.users('db')               | SELECT * FROM mysql.user                 | Users and custom roles: each user's database, roles and login mechanisms, each custom role's privileges and how many users have it directly; notes authentication being off, overly powerful users, SHA-1 only and users without roles; optional 'db' |
 | mt.locks({all})              | sys.innodb_lock_waits                    | Who is waiting for a lock and who holds it; all = every lock that is held                                                                                                                                                                             |
 | mt.conflicts('ns', {quick})  | SHOW STATUS LIKE 'Innodb_row_lock%'      | Write conflicts: per second for the server, running operations that hit them, recent ones grouped by collection and query shape; quick = the first two only                                                                                           |
-| mt.hot('ns', {interval})     | performance_schema.data_lock_waits       | Hot spots: writes per second per collection, and write operations changing the same document or using the same query shape right now                                                                                                                  |
+| mt.hot('ns', {history})      | performance_schema.data_lock_waits       | Hot spots: writes per second per collection, write operations changing the same document or using the same query shape right now; history also reads the oplog for the documents written most recently                                                |
 | mt.txns({secs, sort})        | INFORMATION_SCHEMA.INNODB_TRX            | Open transactions: how long open, how long idle, when they get aborted; secs = minimum seconds, sort: 'desc' / 'asc'                                                                                                                                  |
 | mt.top({interval, ns})       | sys.schema_table_statistics              | Read/write time per collection, busiest first; interval = seconds to sample, 0 = totals since startup; ns = db or collection                                                                                                                          |
 | mt.latency('db', {interval}) | sys.statement_analysis                   | Average latency (ms) of reads / writes / commands, server-wide and per collection; interval = seconds to sample, 0 = since startup; quick = server-wide only; all user databases by default                                                           |
@@ -1612,6 +1612,7 @@ Which collections take the most writes, and whether several write operations are
 mt.hot()                   // writes per second per collection (sampled twice 1 s apart), and write operations on the same document or with the same shape right now
 mt.hot('shop.orders')      // one database or collection
 mt.hot({interval: 0})      // write counts since startup, no waiting
+mt.hot('shop', {history: true})   // also read the last 30 s of the oplog for the documents updated most (see below)
 ```
 
 Three parts:
@@ -1659,6 +1660,76 @@ Here an open transaction (promo-job) has changed the stock of `SKU-1001` and `SK
 - **What counts as the same document**: only a filter that names the `_id` (`_id: v`, `_id: {$eq: v}`, or inside `$and`); writes by other fields go to the same-shape table only. Writes with different shapes on the same document form one group (`shapes` above 1). Inserts have no filter and are not grouped. Writes whose command was truncated have no known target and are counted at the end.
 - **Through mongos**: there is no `top`, so only the running writes (on the shards) are shown, grouped per shard (the same `_id` on different shards is not the same document); for writes per collection, connect to each shard's primary.
 - When the two samples came from different nodes or the server restarted in between, the write counts are the cumulative values from the second sample, with the reason at the top; collections dropped and recreated are left out.
+
+#### Over a recent period: `{history: true}`
+
+Running writes are a single moment, and fast writes are hard to catch. Add `{history: true}` to also read the last 30 seconds of the oplog and count, per document, which ones were written most:
+
+```js
+mt.hot('shop', {history: true})                      // the documents updated most in the last 30 s
+mt.hot({history: true, op: 'write', seconds: 60})    // inserts, updates and deletes together, over the last 60 s
+```
+
+| Option | Meaning |
+|---|---|
+| `seconds` | how many recent seconds of the oplog to read, default 30 |
+| `op` | which writes to count: `'update'` (default; hot updates are the ones most tied to write conflicts), `'insert'`, `'delete'`, `'write'` (all, with a `writes` column: updates, inserts and deletes) |
+| `maxEntries` | most oplog entries to read, default 50000; it stops there |
+| `maxEvents` | most document writes to count (after expanding transactions), default 100000 |
+
+The header is the concentration: the period actually counted (`from` / `to` / `seconds`), oplog entries read, matching document writes and per second, how many documents were written, the share of the 1 / 5 / 10 written most, and the most writes on one document. Below it, one row per document: `count`, `share%`, `perSec`.
+
+Here a stock service decrements stock across 300 SKUs, and over half of the updates land on one document, `SKU-1001`, nearly 400 times a second:
+
+```
+> mt.hot('shop', {history: true, limit: 5})
+-- db.adminCommand({top: 1}); sampled twice 1 s apart, /s values are per second; db.getSiblingDB('admin').aggregate([{$currentOp: {allUsers: true}}, {$match: {active: true}}]); local.oplog.rs.find({ts: {$gte: now - 30s}}).limit(50000)
+── writes per collection (top) ──
++----------------+-----------+-----------+-----------+-----------+
+| ns             | inserts/s | updates/s | deletes/s | writeMs/s |
++----------------+-----------+-----------+-----------+-----------+
+| shop.inventory |         0 |       551 |         0 |     149.2 |
+| shop.orders    |       185 |         0 |         0 |        27 |
++----------------+-----------+-----------+-----------+-----------+
+2 rows in set
+
+── write operations changing the same document right now ──
+no two write operations are changing the same document
+
+── write operations with the same query shape right now ──
+no two write operations share a query shape
+Note: only the write operations running right now are seen; fast writes are hard to catch, so see the recent oplog below
+
+── documents updated most in the last 30 s of the oplog ──
+        from: 2026-11-28 15:30:57
+          to: 2026-11-28 15:31:27
+     seconds: 30
+oplogEntries: 28980
+      events: 21734
+    events/s: 724.5
+   documents: 300
+       top1%: 54.7
+       top5%: 65.7
+      top10%: 66.6
+   maxPerDoc: 11881
+
++----------------+----------+-------+--------+--------+
+| ns             | _id      | count | share% | perSec |
++----------------+----------+-------+--------+--------+
+| shop.inventory | SKU-1001 | 11881 |   54.7 |    396 |
+| shop.inventory | SKU-1002 |  2284 |   10.5 |   76.1 |
+| shop.inventory | SKU-1062 |    39 |    0.2 |    1.3 |
+| shop.inventory | SKU-1091 |    38 |    0.2 |   1.27 |
+| shop.inventory | SKU-1244 |    38 |    0.2 |   1.27 |
++----------------+----------+-------+--------+--------+
+5 rows in set  (showing the first 5 of 300 rows)
+Note: reading the oplog costs the primary too; you can run it on a secondary (its oplog is the same)
+```
+
+- **How the oplog is read**: the server reads by time only (from `seconds` ago, with `oplogReplay` before 4.4, so it does not scan the whole oplog); collection and operation are filtered in the shell, and it stops after `maxEntries` entries. There is no collection filter on the server because, when the target collection is a small part, the server would still read the whole period. When a limit or `maxTimeMS` cuts it short, the notes say how much was covered. The run above read 29,000 entries in under a second. It costs the primary too, so you can run it on a secondary (the oplog is the same).
+- **It counts document-level writes**: an `updateMany` that changes n documents is n oplog entries; an update that changes nothing is not in the oplog; only successful writes are there, so for conflict retries and writes that failed see `mt.conflicts()`. Documents are counted by `_id`.
+- **Transactions**: `applyOps` is expanded and each item counts once. Large transactions split into several entries (4.2+) count as usual. Cross-shard transactions (`prepare`) count only when their commit is in what was read; aborted ones do not count; writes whose commit was not seen are counted under the table.
+- **Through mongos** the oplog cannot be read: run it on a member of each shard (a secondary if you can).
 
 ### mt.txns(): open transactions
 

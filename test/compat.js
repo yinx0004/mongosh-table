@@ -572,21 +572,21 @@ run('mt.cmdstats totals', function () {
   var li = function () { var x = db.serverStatus().metrics.commands.listIndexes; return x ? Number(x.failed.toNumber ? x.failed.toNumber() : x.failed) : 0; }, f0 = li();
   for (var i = 0; i < 3; i++) { try { db.getSiblingDB('mtcsNone').runCommand({ listIndexes: 'nope' }); } catch (e) { /* mongosh 2 会抛 */ } }
   var out = capOut(function () { mt.cmdstats({ interval: 0, command: 'LISTINDEXES', showCmd: false }); });
-  print(/\| command +\| category +\| ops +\| failed +\| failed% +\| share% \|/.test(out) ? 'totals cols' : out);
+  print(/\| command +\| category +\| ops +\| failed +\| failed% +\| share% \|/.test(out) ? 'ok totals cols' : out);
   var r = /\| listIndexes +\| METADATA +\| +(\d+) \| +(\d+) \| +([\d.]+) \| +([\d.]+) \|/.exec(out);
-  print(r && Number(r[2]) >= f0 + 3 && Math.abs(Number(r[3]) - Math.round(r[2] / r[1] * 1000) / 10) < 0.01 ? 'failed counted' : out);
-  print(out.split('\n').filter(function (l) { return /^\| \S/.test(l) && !/^\| command /.test(l); }).length === 1 ? 'only listIndexes' : out);
-}, ['totals cols', 'failed counted', 'only listIndexes']);
+  print(r && Number(r[2]) >= f0 + 3 && Math.abs(Number(r[3]) - Math.round(r[2] / r[1] * 1000) / 10) < 0.01 ? 'ok failed counted' : out);
+  print(out.split('\n').filter(function (l) { return /^\| \S/.test(l) && !/^\| command /.test(l); }).length === 1 ? 'ok only listIndexes' : out);
+}, ['ok totals cols', 'ok failed counted', 'ok only listIndexes']);
 run('mt.cmdstats sampled', function () {
   var out = capOut(function () { mt.cmdstats(); });
-  print(out.indexOf('-- db.serverStatus().metrics.commands，间隔 1 秒采样两次，带 /s 的是每秒的量') === 0 ? 'cmd line' : out);
-  print(/\| command +\| category +\| ops\/s +\| failed\/s +\| failed% +\| share% \|/.test(out) ? 'rate cols' : out);
-  print(/\| serverStatus +\| MONITOR +\| +[\d.]+ \|/.test(out) ? 'own serverStatus' : out);   // 采样自己的那次 serverStatus
+  print(out.indexOf('-- db.serverStatus().metrics.commands，间隔 1 秒采样两次，带 /s 的是每秒的量') === 0 ? 'ok cmd line' : out);
+  print(/\| command +\| category +\| ops\/s +\| failed\/s +\| failed% +\| share% \|/.test(out) ? 'ok rate cols' : out);
+  print(/\| serverStatus +\| MONITOR +\| +[\d.]+ \|/.test(out) ? 'ok own serverStatus' : out);   // 采样自己的那次 serverStatus
   var g = capOut(function () { mt.cmdstats({ interval: 0, groupBy: 'category', showCmd: false }); });
-  print(/\| category +\| commands +\| ops +\| failed +\| failed% +\| share% +\| top /.test(g) && /\| MONITOR +\| +\d+ \| +\d+ \|.*serverStatus/.test(g) ? 'group' : g);
+  print(/\| category +\| commands +\| ops +\| failed +\| failed% +\| share% +\| top /.test(g) && /\| MONITOR +\| +\d+ \| +\d+ \|.*serverStatus/.test(g) ? 'ok group' : g);
   var w = capOut(function () { mt.cmdstats({ interval: 0, category: ['read', 'MONITOR'], showCmd: false }); });
-  print(w.split('\n').every(function (l) { return !/^\| \S/.test(l) || /^\| command /.test(l) || /\| (READ|MONITOR) /.test(l); }) && /\| find +\| READ /.test(w) ? 'category filter' : w);
-}, ['cmd line', 'rate cols', 'own serverStatus', 'group', 'category filter']);
+  print(w.split('\n').every(function (l) { return !/^\| \S/.test(l) || /^\| command /.test(l) || /\| (READ|MONITOR) /.test(l); }) && /\| find +\| READ /.test(w) ? 'ok category filter' : w);
+}, ['ok cmd line', 'ok rate cols', 'ok own serverStatus', 'ok group', 'ok category filter']);
 // 用 _samples 直接给两次 serverStatus：不认识的命令、<UNKNOWN>、计数变小、重启、各种参数
 run('mt.cmdstats injected', function () {
   var L = function (n) { return NumberLong(String(n)); }, t1 = new Date(), t0 = new Date(t1.getTime() - 10000);
@@ -599,39 +599,39 @@ run('mt.cmdstats injected', function () {
     aggregate: { failed: L(5), total: L(10) }, fooBarNew: { failed: L(0), total: L(20) }, '<UNKNOWN>': L(12) } } };
   var cs = function (o) { return capOut(function () { mt.cmdstats(Object.assign({ _samples: [s0, s1], showCmd: false }, o)); }); };
   var out = cs({});
-  print(/\| find +\| READ +\| +10 \| +1 \| +10 \| +71\.4 \|/.test(out) ? 'rate' : out);
-  print(/\| fooBarNew +\| OTHER +\| +2 \|/.test(out) && /\| <UNKNOWN> +\| OTHER +\| +1 \| +\| +\| +7\.1 \|/.test(out) ? 'unknown kept' : out);
-  print(!/\| update /.test(out) && !/\| insert /.test(out) ? 'idle and down left out' : out);
-  print(out.indexOf('注意：这些命令两次采样之间计数变小了，不能相减，没有算进来：insert') >= 0 ? 'down note' : out);
+  print(/\| find +\| READ +\| +10 \| +1 \| +10 \| +71\.4 \|/.test(out) ? 'ok rate' : out);
+  print(/\| fooBarNew +\| OTHER +\| +2 \|/.test(out) && /\| <UNKNOWN> +\| OTHER +\| +1 \| +\| +\| +7\.1 \|/.test(out) ? 'ok unknown kept' : out);
+  print(!/\| update /.test(out) && !/\| insert /.test(out) ? 'ok idle and down left out' : out);
+  print(out.indexOf('注意：这些命令两次采样之间计数变小了，不能相减，没有算进来：insert') >= 0 ? 'ok down note' : out);
   var rows = out.split('\n').filter(function (l) { return /^\| \S/.test(l) && !/^\| command /.test(l); }).map(function (l) { return l.split('|')[1].trim(); });
-  print(rows.join(',') === 'find,fooBarNew,<UNKNOWN>,aggregate' ? 'ops order' : rows.join(','));
+  print(rows.join(',') === 'find,fooBarNew,<UNKNOWN>,aggregate' ? 'ok ops order' : rows.join(','));
   var f = cs({ sort: 'failed%' }).split('\n').filter(function (l) { return /^\| \S/.test(l) && !/^\| command /.test(l); }).map(function (l) { return l.split('|')[1].trim(); });
-  print(f[0] === 'aggregate' && f[1] === 'find' ? 'failed% order' : f.join(','));
-  print(/\| update +\| WRITE +\| +0 \| +0 \| +\|/.test(cs({ all: true })) ? 'all' : cs({ all: true }));
+  print(f[0] === 'aggregate' && f[1] === 'find' ? 'ok failed% order' : f.join(','));
+  print(/\| update +\| WRITE +\| +0 \| +0 \| +\|/.test(cs({ all: true })) ? 'ok all' : cs({ all: true }));
   var g = cs({ groupBy: 'category' });
-  print(/\| OTHER +\| +2 \| +3 \| +0 \| +0 \| +21\.4 \| fooBarNew, <UNKNOWN> \|/.test(g) && /\| AGGREGATION +\| +1 \| +1 \| +0\.5 \| +50 \|/.test(g) ? 'group' : g);
-  print(/no matching|没有符合条件的命令在采样期间执行过/.test(cs({ category: 'ddl' })) ? 'none' : cs({ category: 'ddl' }));
-  print(/\| aggregate /.test(cs({ command: /^agg/ })) && cs({ command: ['FIND', 'aggregate'] }).split('\n').filter(function (l) { return /^\| (find|aggregate) /.test(l); }).length === 2 ? 'command filter' : 'command filter bad');
+  print(/\| OTHER +\| +2 \| +3 \| +0 \| +0 \| +21\.4 \| fooBarNew, <UNKNOWN> \|/.test(g) && /\| AGGREGATION +\| +1 \| +1 \| +0\.5 \| +50 \|/.test(g) ? 'ok group' : g);
+  print(/no matching|没有符合条件的命令在采样期间执行过/.test(cs({ category: 'ddl' })) ? 'ok none' : cs({ category: 'ddl' }));
+  print(/\| aggregate /.test(cs({ command: /^agg/ })) && cs({ command: ['FIND', 'aggregate'] }).split('\n').filter(function (l) { return /^\| (find|aggregate) /.test(l); }).length === 2 ? 'ok command filter' : 'command filter bad');
   var rs = Object.assign({}, s1, { uptime: 3, uptimeMillis: L(3000) });
   var r = cs({ _samples: [s0, rs] });
-  print(r.indexOf('注意：两次采样之间 h1 重启过：计数器不能相减，下面是第二次取到的启动以来的累计值') >= 0 && /\| find +\| READ +\| +200 \| +10 \| +5 \|/.test(r) && /\| insert +\| WRITE +\| +40 \|/.test(r) ? 'restart totals' : r);
+  print(r.indexOf('注意：两次采样之间 h1 重启过：计数器不能相减，下面是第二次取到的启动以来的累计值') >= 0 && /\| find +\| READ +\| +200 \| +10 \| +5 \|/.test(r) && /\| insert +\| WRITE +\| +40 \|/.test(r) ? 'ok restart totals' : r);
   var errs = [{ sort: 'x' }, { category: 'nope' }, { groupBy: 'ns' }, { _samples: [{ metrics: {} }] }].map(cs);   // 出错时打印一行 mongotab: ...
-  print(/sort 可以是/.test(errs[0]) && /没有类别 NOPE/.test(errs[1]) && /groupBy 只能是 'category'/.test(errs[2]) && /没有 metrics\.commands/.test(errs[3]) ? 'errors' : errs.join(' / '));
-}, ['rate', 'unknown kept', 'idle and down left out', 'down note', 'ops order', 'failed% order', 'all', 'group', 'none', 'command filter', 'restart totals', 'errors']);
+  print(/sort 可以是/.test(errs[0]) && /没有类别 NOPE/.test(errs[1]) && /groupBy 只能是 'category'/.test(errs[2]) && /没有 metrics\.commands/.test(errs[3]) ? 'ok errors' : errs.join(' / '));
+}, ['ok rate', 'ok unknown kept', 'ok idle and down left out', 'ok down note', 'ok ops order', 'ok failed% order', 'ok all', 'ok group', 'ok none', 'ok command filter', 'ok restart totals', 'ok errors']);
 // mt.hot：各集合的写入（top，新库，次数是确定的）；同时在改同一个文档的写操作单线程造不出来，用 _ops 直接给 $currentOp 的结果
 run('mt.hot totals', function () {
   var hd = db.getSiblingDB('mthot'); hd.dropDatabase();
   for (var i = 0; i < 3; i++) hd.c.insertOne({ _id: i, n: 0 });
   hd.c.updateOne({ _id: 0 }, { $inc: { n: 1 } }); hd.c.updateOne({ _id: 1 }, { $inc: { n: 1 } }); hd.c.deleteOne({ _id: 2 });
   var out = capOut(function () { mt.hot('mthot', { interval: 0 }); });
-  print(out.indexOf("-- db.adminCommand({top: 1})，启动以来累计; db.getSiblingDB('admin').aggregate([{$currentOp: {allUsers: true}}, {$match: {active: true}}])") === 0 ? 'cmd line' : out);
-  print(/── 各集合的写入（top） ──\n\+.*\n\| ns +\| inserts \| updates \| deletes \| writeMs \|/.test(out) && /\| mthot\.c +\| +3 \| +2 \| +1 \| +[\d.]+ \|/.test(out) ? 'top counts' : out);
+  print(out.indexOf("-- db.adminCommand({top: 1})，启动以来累计; db.getSiblingDB('admin').aggregate([{$currentOp: {allUsers: true}}, {$match: {active: true}}])") === 0 ? 'ok cmd line' : out);
+  print(/── 各集合的写入（top） ──\n\+.*\n\| ns +\| inserts \| updates \| deletes \| writeMs \|/.test(out) && /\| mthot\.c +\| +3 \| +2 \| +1 \| +[\d.]+ \|/.test(out) ? 'ok top counts' : out);
   print(out.indexOf('── 这一刻同时在改同一个文档的写操作 ──\n没有两个以上的写操作在改同一个文档') >= 0 && out.indexOf('── 这一刻同一种写法的并发写操作 ──\n没有两个以上的写操作用同一种写法') >= 0 &&
-    out.indexOf('注意：只看这一刻正在执行的写操作') >= 0 ? 'none now' : out);
+    out.indexOf('注意：只看这一刻正在执行的写操作') >= 0 ? 'ok none now' : out);
   var s1 = capOut(function () { mt.hot('mthot', { showCmd: false }); });
-  print(/── 各集合的写入（top） ──\n采样期间没有写入/.test(s1) ? 'sampled none' : s1);
+  print(/── 各集合的写入（top） ──\n采样期间没有写入/.test(s1) ? 'ok sampled none' : s1);
   hd.dropDatabase();
-}, ['cmd line', 'top counts', 'none now', 'sampled none']);
+}, ['ok cmd line', 'ok top counts', 'ok none now', 'ok sampled none']);
 run('mt.hot injected', function () {
   var up = function (id, secs, wc, app, wait) { var x = { op: 'update', ns: 'hotx.c', command: { q: { _id: id }, u: { $inc: { n: 1 } }, multi: false, upsert: false }, secs_running: NumberLong(String(secs)), waitingForLock: !!wait }; if (wc != null) x.writeConflicts = NumberLong(String(wc)); if (app) x.appName = app; return x; };
   var ops = [up(1, 5, 10, 'a1'), up(1, 3, 20, 'a1', true), up(2, 1, null, null),
@@ -641,15 +641,58 @@ run('mt.hot injected', function () {
     { op: 'query', ns: 'hotx.c', command: { find: 'c', filter: { _id: 1 } } }, { op: 'query', ns: 'hotx.c', command: { find: 'c', filter: { _id: 1 } } },
     { op: 'update', ns: 'hotx.c', command: { $truncated: '{ q: { _id: 1 } ...' } }, Object.assign(up(1, 9, 0, 'z'), { ns: 'hoty.c' })];   // 别的库，ns 过滤掉
   var out = capOut(function () { mt.hot('hotx', { interval: 0, showCmd: false, _ops: ops }); });
-  print(/\| ns +\| _id \| ops \| shapes \| maxSecs \| waitingForLock \| writeConflicts \| apps +\|/.test(out) && /\| hotx\.c \| 1 +\| +3 \| +2 \| +5 \| +1 \| +30 \| a1, a2 \|/.test(out) ? 'same doc' : out);
-  print(/\| hotx\.c \| update \| \{_id: \?\} \| +3 \| +2 \| +5 \| +1 \| +30 \| a1 +\|/.test(out) && /\| hotx\.c \| delete \| \{s: \?\} +\| +2 \| +0 \| +4 \| +0 \| +\| +\|/.test(out) ? 'same shape' : out);
-  print(!/insert|query|hoty|\| shard /.test(out.replace(/── .* ──/g, '')) ? 'reads, inserts, other db left out' : out);
-  print(out.indexOf('注意：1 个写操作的命令太长被截断了，看不出改的是哪个文档，没有算进来') >= 0 && out.indexOf('注意：只看这一刻') < 0 ? 'truncated note' : out);
+  print(/\| ns +\| _id \| ops \| shapes \| maxSecs \| waitingForLock \| writeConflicts \| apps +\|/.test(out) && /\| hotx\.c \| 1 +\| +3 \| +2 \| +5 \| +1 \| +30 \| a1, a2 \|/.test(out) ? 'ok same doc' : out);
+  print(/\| hotx\.c \| update \| \{_id: \?\} \| +3 \| +2 \| +5 \| +1 \| +30 \| a1 +\|/.test(out) && /\| hotx\.c \| delete \| \{s: \?\} +\| +2 \| +0 \| +4 \| +0 \| +\| +\|/.test(out) ? 'ok same shape' : out);
+  print(!/insert|query|hoty|\| shard /.test(out.replace(/── .* ──/g, '')) ? 'ok reads, inserts, other db left out' : out);
+  print(out.indexOf('注意：1 个写操作的命令太长被截断了，看不出改的是哪个文档，没有算进来') >= 0 && out.indexOf('注意：只看这一刻') < 0 ? 'ok truncated note' : out);
   // 经 mongos：键带上分片，不同分片上的同一个 _id 不算同一个文档
   var sh = [Object.assign(up(7, 2, 1), { shard: 'sh1' }), Object.assign(up(7, 1, 1), { shard: 'sh1' }), Object.assign(up(7, 1, 1), { shard: 'sh2' })];
   var so = capOut(function () { mt.hot('hotx', { interval: 0, showCmd: false, _ops: sh }); });
-  print(/\| shard \| ns +\| _id \| ops \|/.test(so) && /\| sh1 +\| hotx\.c \| 7 +\| +2 \|/.test(so) && !/\| sh2 /.test(so) ? 'per shard' : so);
-}, ['same doc', 'same shape', 'reads, inserts, other db left out', 'truncated note', 'per shard']);
+  print(/\| shard \| ns +\| _id \| ops \|/.test(so) && /\| sh1 +\| hotx\.c \| 7 +\| +2 \|/.test(so) && !/\| sh2 /.test(so) ? 'ok per shard' : so);
+}, ['ok same doc', 'ok same shape', 'ok reads, inserts, other db left out', 'ok truncated note', 'ok per shard']);
+// mt.hot({history: true})：读 oplog。真实的：新库里一个文档更新 20 次；事务、prepare、大事务等用 _oplog 直接给 oplog 条目
+run('mt.hot history', function () {
+  // 库名带随机数：drop 掉的库的写入还在 oplog 里，30 秒内重跑时会算进来
+  var hn = 'mthist' + Math.floor(Math.random() * 1e6), hd = db.getSiblingDB(hn);
+  for (var i = 0; i < 5; i++) hd.c.insertOne({ _id: i, n: 0 });
+  for (var j = 0; j < 20; j++) hd.c.updateOne({ _id: 3 }, { $inc: { n: 1 } });
+  hd.c.updateOne({ _id: 1 }, { $inc: { n: 1 } });
+  var out = capOut(function () { mt.hot(hn, { history: true, interval: 0 }); });
+  print(/; local\.oplog\.rs\.find\(\{ts: \{\$gte: now - 30s\}\}\)\.limit\(50000\)/.test(out) && out.indexOf('── 最近 30 秒 oplog 里被更新得最多的文档 ──') >= 0 ? 'ok title' : out);
+  print(/\n +events: 21\n/.test(out) && /\n +documents: 2\n/.test(out) && /\n +maxPerDoc: 20\n/.test(out) && /\n +top1%: 95\.2\n/.test(out) ? 'ok head' : out);
+  print(new RegExp('\\| ' + hn + '\\.c \\| 3 +\\| +20 \\| +95\\.2 \\|').test(out) && new RegExp('\\| ' + hn + '\\.c \\| 1 +\\| +1 \\| +4\\.8 \\|').test(out) ? 'ok rows' : out);
+  print(out.indexOf('注意：读 oplog 在主节点上也有开销') >= 0 && out.indexOf('写入都很快时很难碰上，下面看最近一段时间的 oplog') >= 0 ? 'ok notes' : out);
+  var w = capOut(function () { mt.hot(hn, { history: true, interval: 0, op: 'write', showCmd: false }); });
+  print(new RegExp('\\| ' + hn + '\\.c \\| 3 +\\| +21 \\| .*\\| u 20, i 1 \\|').test(w) && /\n +events: 26\n/.test(w) ? 'ok write' : w);
+  var bad = capOut(function () { mt.hot({ history: true, op: 'x', interval: 0 }); });
+  print(/op 可以是 'update'（默认）、'insert'、'delete'、'write'，不是 x/.test(bad) ? 'ok bad op' : bad);
+  hd.dropDatabase();
+}, ['ok title', 'ok head', 'ok rows', 'ok notes', 'ok write', 'ok bad op']);
+run('mt.hot history injected', function () {
+  var now = new Date(), t0 = Math.floor(now.getTime() / 1000) - 20, n = 0;
+  var T = function () { n++; return Timestamp(t0, n); }, L = function (k) { return { id: UUID('3b241101-e2bb-4255-8caf-4136c566a96' + k) }; };
+  var u = function (id, ns) { return { op: 'u', ns: ns || 'shop.inv', o2: { _id: id }, o: {} }; };
+  var x = function (e) { e.ts = T(); return e; }, c = function (k, o) { return x({ op: 'c', ns: 'admin.$cmd', lsid: L(k), txnNumber: NumberLong('1'), o: o }); };
+  var log = [x(u('A')), x(u('A')), x(u('A')), x(u('B')), x({ op: 'i', ns: 'shop.inv', o: { _id: 'C' } }), x({ op: 'd', ns: 'shop.inv', o: { _id: 'B' } }),
+    x({ op: 'n', ns: '', o: { msg: 'periodic noop' } }), x({ op: 'c', ns: 'shop.$cmd', o: { create: 'x' } }), x(u('A', 'other.c')),
+    c(1, { applyOps: [u('A'), { op: 'i', ns: 'shop.inv', o: { _id: 'D' } }] }),                        // 普通事务
+    c(2, { applyOps: [u('A')], partialTxn: true }), c(2, { applyOps: [u('B')], count: NumberLong(2) }),  // 拆成两条的大事务
+    c(3, { applyOps: [u('A')], prepare: true }), c(3, { commitTransaction: 1 }),                          // 跨分片事务，提交了
+    c(4, { applyOps: [u('A')], prepare: true }), c(4, { abortTransaction: 1 }),                           // 回滚了
+    c(5, { applyOps: [u('A'), u('B')], prepare: true }),                                                  // 没看到提交
+    x({ op: 'u', ns: 'shop.inv', o2: {}, o: {} })];                                                       // 看不出是哪个文档
+  var hh = function (opt) { return capOut(function () { mt.hot('shop', Object.assign({ history: true, interval: 0, showCmd: false, _ops: [], _oplog: log, _now: now }, opt)); }); };
+  var out = hh({});
+  print(/\n +seconds: 30\n *oplogEntries: 18\n +events: 8\n +events\/s: 0\.27\n +documents: 2\n +top1%: 75\n/.test(out) && /\n +maxPerDoc: 6\n/.test(out) ? 'ok head' : out);
+  print(/\| shop\.inv \| A +\| +6 \| +75 \| +0\.2 \|/.test(out) && /\| shop\.inv \| B +\| +2 \| +25 \| +0\.07 \|/.test(out) && !/\| other\.c /.test(out) ? 'ok rows' : out);
+  print(out.indexOf('注意：其中 4 次写入来自 3 个事务（applyOps 展开）') >= 0 && out.indexOf('注意：2 次写入属于还没看到提交的事务') >= 0 &&
+    out.indexOf('注意：1 条 oplog 看不出改的是哪个文档，没有算进来') >= 0 && out.indexOf('主节点') < 0 ? 'ok txn notes' : out);
+  var w = hh({ op: 'write' });
+  print(/\n +events: 11\n/.test(w) && /\| shop\.inv \| B +\| +3 \| .*\| u 2, d 1 \|/.test(w) && /\| shop\.inv \| D +\| +1 \| .*\| i 1 +\|/.test(w) ? 'ok write' : w);
+  var ev = hh({ maxEvents: 3 }), en = hh({ maxEntries: 2 });
+  print(/\n +events: 3\n/.test(ev) && ev.indexOf('注意：写入数到了 maxEvents（3）就停了') >= 0 ? 'ok maxEvents' : ev);
+  print(/\n *oplogEntries: 2\n +events: 2\n/.test(en) && en.indexOf('注意：读到 maxEntries（2 条）就停了，只覆盖了') >= 0 ? 'ok maxEntries' : en);
+}, ['ok head', 'ok rows', 'ok txn notes', 'ok write', 'ok maxEvents', 'ok maxEntries']);
 // mt.rsconf：测试用的单节点副本集，一个成员、一票：没有可选的列，也没有提示
 run('mt.rsconf', function () { mt.rsconf(); }, [
   '-- rs.conf(); rs.status(); db.adminCommand({getDefaultRWConcern: 1})', 'set: rs0', 'version: ', 'protocolVersion: 1', 'chainingAllowed: true',

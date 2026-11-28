@@ -362,7 +362,7 @@ mt.config({tz: '+08:00', limit: 100})        // 修改，只影响本会话
 | mt.users('db')               | SELECT * FROM mysql.user                 | 用户和自定义角色：每个用户的库、角色、登录方式，自定义角色的权限和被几个用户直接用到；提示没开认证、权限过大、只能用 SHA-1、没有角色的用户；可传 'db'                |
 | mt.locks({all})              | sys.innodb_lock_waits                    | 谁在等锁、锁被谁占着；all 显示所有被占用的锁                                                                                                                         |
 | mt.conflicts('ns', {quick})  | SHOW STATUS LIKE 'Innodb_row_lock%'      | 写冲突：整台每秒多少次、执行中冲突过的操作、最近有冲突的操作按集合和写法分组；quick 只看前两项                                                                       |
-| mt.hot('ns', {interval})     | performance_schema.data_lock_waits       | 热点：各集合每秒写入多少，这一刻同时在改同一个文档、用同一种写法的写操作                                                                                             |
+| mt.hot('ns', {history})      | performance_schema.data_lock_waits       | 热点：各集合每秒写入多少，这一刻同时在改同一个文档、用同一种写法的写操作；history 再读 oplog，看最近被写得最多的文档                                                 |
 | mt.txns({secs, sort})        | INFORMATION_SCHEMA.INNODB_TRX            | 未提交的事务：开了多久、空闲多久、多久后自动中止；secs 最短秒数，sort: 'desc' / 'asc'                                                                                |
 | mt.top({interval, ns})       | sys.schema_table_statistics              | 各集合读写耗时，忙的在前；interval 采样秒数，0 = 启动以来累计；ns 库或集合                                                                                           |
 | mt.latency('db', {interval}) | sys.statement_analysis                   | 读 / 写 / 命令的平均延迟（毫秒），整台和各集合；interval 采样秒数，0 = 启动以来；quick 只看整台；默认所有用户库                                                      |
@@ -1620,6 +1620,7 @@ transactionTooLargeForCacheErrors/s: 0
 mt.hot()                   // 各集合每秒写入多少（间隔 1 秒采样两次），这一刻同时在改同一个文档、用同一种写法的写操作
 mt.hot('shop.orders')      // 只看某个库或集合
 mt.hot({interval: 0})      // 写入次数用启动以来的累计值，不等
+mt.hot('shop', {history: true})   // 再读最近 30 秒的 oplog，找被更新得最多的文档（见下面）
 ```
 
 分三段：
@@ -1667,6 +1668,76 @@ mt.hot({interval: 0})      // 写入次数用启动以来的累计值，不等
 - **怎么算同一个文档**：只有条件里明确给了 `_id` 的等值（`_id: v`、`_id: {$eq: v}`、`$and` 里的）才算；按别的字段改的只进“同一种写法”。写法不同、改的是同一个文档的归到一组（`shapes` 大于 1）。插入没有条件，不分组。命令太长被截断的写操作看不出改的是哪个文档，在最后写明有几个。
 - **经 mongos**：没有 `top`，只看执行中的写入（各分片上的），分组时带上分片（不同分片上的同一个 `_id` 不算同一个文档）；各集合的写入要连各分片的主节点看。
 - 两次采样之间连到了别的节点或者重启过时，写入次数改用第二次的累计值，开头写明；集合删掉重建过的不列出。
+
+#### 最近一段时间：`{history: true}`
+
+执行中的写操作只是一个瞬间，写入都很快时很难碰上。加上 `{history: true}` 再读最近 30 秒的 oplog，按文档数一数谁被写得最多：
+
+```js
+mt.hot('shop', {history: true})                      // 最近 30 秒被更新得最多的文档
+mt.hot({history: true, op: 'write', seconds: 60})    // 插入、更新、删除合在一起，看最近 60 秒
+```
+
+| 选项 | 说明 |
+|---|---|
+| `seconds` | 读最近几秒的 oplog，默认 30 |
+| `op` | 统计哪种写入：`'update'`（默认，热点更新最容易和写冲突有关）、`'insert'`、`'delete'`、`'write'`（合计，多一列 `writes`：更新、插入、删除各几次） |
+| `maxEntries` | 最多读几条 oplog，默认 50000，读到就停 |
+| `maxEvents` | 最多统计几次文档写入（事务展开以后），默认 100000 |
+
+表头是集中度：实际统计的时间段（`from` / `to` / `seconds`）、读了几条 oplog、符合条件的文档写入次数和每秒几次、写到了几个文档、写得最多的 1 / 5 / 10 个文档占多少、单个文档最多几次。下面每个文档一行：`count`、`share%`、`perSec`。
+
+下面这个库存服务在 300 个 SKU 上扣库存，一半以上都落在 `SKU-1001` 一条文档上，每秒 380 多次：
+
+```
+> mt.hot('shop', {history: true, limit: 5})
+-- db.adminCommand({top: 1})，间隔 1 秒采样两次，带 /s 的是每秒的量; db.getSiblingDB('admin').aggregate([{$currentOp: {allUsers: true}}, {$match: {active: true}}]); local.oplog.rs.find({ts: {$gte: now - 30s}}).limit(50000)
+── 各集合的写入（top） ──
++----------------+-----------+-----------+-----------+-----------+
+| ns             | inserts/s | updates/s | deletes/s | writeMs/s |
++----------------+-----------+-----------+-----------+-----------+
+| shop.inventory |         0 |       115 |         0 |      38.3 |
+| shop.orders    |        41 |         0 |         0 |       6.7 |
++----------------+-----------+-----------+-----------+-----------+
+2 rows in set
+
+── 这一刻同时在改同一个文档的写操作 ──
+没有两个以上的写操作在改同一个文档
+
+── 这一刻同一种写法的并发写操作 ──
+没有两个以上的写操作用同一种写法
+注意：只看这一刻正在执行的写操作；写入都很快时很难碰上，下面看最近一段时间的 oplog
+
+── 最近 30 秒 oplog 里被更新得最多的文档 ──
+        from: 2026-11-28 15:30:06
+          to: 2026-11-28 15:30:36
+     seconds: 30
+oplogEntries: 27931
+      events: 20948
+    events/s: 698.3
+   documents: 300
+       top1%: 54.8
+       top5%: 65.6
+      top10%: 66.4
+   maxPerDoc: 11487
+
++----------------+----------+-------+--------+--------+
+| ns             | _id      | count | share% | perSec |
++----------------+----------+-------+--------+--------+
+| shop.inventory | SKU-1001 | 11487 |   54.8 |  382.9 |
+| shop.inventory | SKU-1002 |  2143 |   10.2 |   71.4 |
+| shop.inventory | SKU-1039 |    37 |    0.2 |   1.23 |
+| shop.inventory | SKU-1214 |    37 |    0.2 |   1.23 |
+| shop.inventory | SKU-1288 |    36 |    0.2 |    1.2 |
++----------------+----------+-------+--------+--------+
+5 rows in set  (共 300 行，只显示前 5 行)
+注意：读 oplog 在主节点上也有开销，可以连从节点跑（从节点上的 oplog 一样）
+```
+
+- **怎么读 oplog**：服务端只按时间读（从 `seconds` 秒前开始，4.4 之前带 `oplogReplay`，不会扫整个 oplog），集合和操作在 shell 里过滤，读到 `maxEntries` 条就停；不带集合条件，是因为目标集合只占一小部分时服务端还是要把整段时间读完。读到上限、超过 `maxTimeMS` 时，表下写明实际覆盖了多久。上面这次读了 2.8 万条，不到 1 秒。在主节点上也有开销，可以连从节点跑（oplog 一样）。
+- **数的是文档级的写入**：一条 `updateMany` 改了几条文档，oplog 里就有几条；没改动的 update 不进 oplog；只有写成功了的，冲突重试、最后失败的看 `mt.conflicts()`。文档按 `_id` 算。
+- **事务**：`applyOps` 展开，每一项算一次。4.2 起拆成多条的大事务照常算。跨分片事务（`prepare`）要在读到的范围里看到提交才算，回滚的不算，没看到提交的在表下写明有几次。
+- **经 mongos** 看不了 oplog：连各分片的成员（最好是从节点）执行。
 
 ### mt.txns()：未提交的事务
 
