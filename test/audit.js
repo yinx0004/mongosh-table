@@ -77,6 +77,8 @@ var calls = [
   ["mt.frag('mtaudit')", function () { mt.frag('mtaudit'); }],
   ['mt.desc(coll)', function () { mt.desc(ad.c); }],
   ['mt.desc(view)', function () { mt.desc(ad.v); }],
+  ['mt.bigdocs(coll)', function () { mt.bigdocs(ad.c); }],
+  ['mt.bigdocs(view)', function () { mt.bigdocs(ad.v); }],
   ['mt.idx(coll)', function () { mt.idx(ad.c); }],
   ['mt.planCache(coll)', function () { mt.planCache(ad.c); }],
   ['mt.unusedIdx()', function () { mt.unusedIdx(); }],

@@ -384,19 +384,20 @@ mt.config({tz: '+08:00', limit: 100})        // change them for this session
 +----------------------------+------------------------------------+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+
 
 ── Storage and indexes ──
-+--------------------+----------------------------------+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+
-| command            | mysql                            | description                                                                                                                                                                        |
-+--------------------+----------------------------------+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+
-| mt.dbs()           | SHOW DATABASES                   | Disk space used by each database                                                                                                                                                   |
-| mt.colls('db')     | SHOW TABLE STATUS                | Documents, data and index size per collection, largest first; current db by default                                                                                                |
-| mt.desc('coll')    | DESC t                           | Field structure of a collection: samples documents and lists each field with its types, presence and an example, plus options, validator and indexes; sample = documents to sample |
-| mt.frag('db')      | TABLES.DATA_FREE                 | Disk space each collection can reuse after deletes, most first; current db by default                                                                                              |
-| mt.cache('db')     | sys.innodb_buffer_stats_by_table | WiredTiger cache used by each collection, most first; all databases by default                                                                                                     |
-| mt.idx('coll')     | SHOW INDEX FROM t                | Index keys, size, usage count and options                                                                                                                                          |
-| mt.unusedIdx('db') | sys.schema_unused_indexes        | Indexes never used (ops = 0), largest first; all user databases by default                                                                                                         |
-| mt.dupIdx('db')    | sys.schema_redundant_indexes     | Redundant indexes whose key is a prefix of another index, e.g. {a: 1} covered by {a: 1, b: 1}; all user databases by default                                                       |
-| mt.ttl('db')       | information_schema.EVENTS        | TTL indexes: expiry, oldest document, how far past expiry, and the TTL thread; all databases by default                                                                            |
-+--------------------+----------------------------------+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+
++-----------------------------+----------------------------------+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+
+| command                     | mysql                            | description                                                                                                                                                                                                              |
++-----------------------------+----------------------------------+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+
+| mt.dbs()                    | SHOW DATABASES                   | Disk space used by each database                                                                                                                                                                                         |
+| mt.colls('db')              | SHOW TABLE STATUS                | Documents, data and index size per collection, largest first; current db by default                                                                                                                                      |
+| mt.desc('coll')             | DESC t                           | Field structure of a collection: samples documents and lists each field with its types, presence and an example (for arrays, the longest length seen), plus options, validator and indexes; sample = documents to sample |
+| mt.bigdocs('coll', {minKB}) | AVG_ROW_LENGTH / blob sizes      | Large documents in a collection: samples document sizes (distribution, p50, p95, largest) and the largest _ids; sample = documents to sample, minKB = list only those this large or more                                 |
+| mt.frag('db')               | TABLES.DATA_FREE                 | Disk space each collection can reuse after deletes, most first; current db by default                                                                                                                                    |
+| mt.cache('db')              | sys.innodb_buffer_stats_by_table | WiredTiger cache used by each collection, most first; all databases by default                                                                                                                                           |
+| mt.idx('coll')              | SHOW INDEX FROM t                | Index keys, size, usage count and options                                                                                                                                                                                |
+| mt.unusedIdx('db')          | sys.schema_unused_indexes        | Indexes never used (ops = 0), largest first; all user databases by default                                                                                                                                               |
+| mt.dupIdx('db')             | sys.schema_redundant_indexes     | Redundant indexes whose key is a prefix of another index, e.g. {a: 1} covered by {a: 1, b: 1}; all user databases by default                                                                                             |
+| mt.ttl('db')                | information_schema.EVENTS        | TTL indexes: expiry, oldest document, how far past expiry, and the TTL thread; all databases by default                                                                                                                  |
++-----------------------------+----------------------------------+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+
 
 ── Replication ──
 +-------------------------------+--------------------------------------------------------------+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+
@@ -2393,6 +2394,7 @@ The lines on top describe the collection: type (collection / view / timeseries /
 |---|---|
 | `field` | Field path; nested documents as `customer.name`, fields in arrays of documents as `items.sku` |
 | `types` | Types, with shares when there are several; arrays as `array<element types>` |
+| `maxLen` | Array fields: the most items seen in one array (large arrays make documents big and updates slow); not shown when there are no arrays |
 | `present` | Share of sampled documents that have the field |
 | `example` | An example value |
 
@@ -2402,28 +2404,28 @@ The lines on top describe the collection: type (collection / view / timeseries /
           ns: shop.orders
         type: collection
        count: 3000
-      avgDoc: 181 B
+      avgDoc: 221 B
      sampled: 1000
-  sampledAvg: 181 B
-sampledBytes: 176.6 KB
+  sampledAvg: 221 B
+sampledBytes: 215.8 KB
      indexes: _id_, status_1_createdAt_-1, customer.name_1
-+---------------+-----------------------+---------+--------------------------+
-| field         | types                 | present | example                  |
-+---------------+-----------------------+---------+--------------------------+
-| _id           | objectId              |  100.0% | 6b0acb548d87e4c905d6e999 |
-| orderNo       | string                |  100.0% | SO643                    |
-| status        | string                |  100.0% | NEW                      |
-| amount        | decimal 89%, null 11% |  100.0% | 43.5                     |
-| customer      | object                |  100.0% |                          |
-| customer.name | string                |  100.0% | c3                       |
-| customer.vip  | bool                  |  100.0% | false                    |
-| items         | array<object>         |  100.0% |                          |
-| items.sku     | string                |  100.0% | A3                       |
-| items.n       | number                |  100.0% | 2                        |
-| createdAt     | date                  |  100.0% | 2024-01-27 19:00:00      |
-| coupon        | string                |   23.7% | VIP0                     |
-| tags          | array<string>         |    9.3% | [x, y]                   |
-+---------------+-----------------------+---------+--------------------------+
++---------------+-----------------------+--------+---------+--------------------------+
+| field         | types                 | maxLen | present | example                  |
++---------------+-----------------------+--------+---------+--------------------------+
+| _id           | objectId              |        |  100.0% | 6b0afba9606f3f7e1fa0154b |
+| orderNo       | string                |        |  100.0% | SO2730                   |
+| status        | string                |        |  100.0% | NEW                      |
+| amount        | decimal 88%, null 13% |        |  100.0% | 65.5                     |
+| customer      | object                |        |  100.0% |                          |
+| customer.name | string                |        |  100.0% | c30                      |
+| customer.vip  | bool                  |        |  100.0% | true                     |
+| items         | array<object>         |      4 |  100.0% |                          |
+| items.sku     | string                |        |  100.0% | A3                       |
+| items.n       | number                |        |  100.0% | 1                        |
+| createdAt     | date                  |        |  100.0% | 2024-01-31 06:00:00      |
+| coupon        | string                |        |   24.2% | VIP2                     |
+| tags          | array<string>         |      3 |    8.7% | [x]                      |
++---------------+-----------------------+--------+---------+--------------------------+
 13 rows in set
 ```
 
@@ -2432,7 +2434,76 @@ sampledBytes: 176.6 KB
 - Sampled documents are read one by one and reading stops at `maxBytes` (64 MB by default, `0` = no limit); the note under the table says how many were analysed: with big documents 1000 can be several GB to read on the server, send over the network and keep in the shell's memory. Measured with 3000 documents of 1 MB: by default it stopped at 64.9 MB (68 documents).
 - On views and time series collections `$sample` scans everything (measured on 7.0: sampling 1000 from a view read all 50,000 underlying documents, and a time series collection read all 833,000 buckets), so the first `sample` documents are read instead, with a note that they are not random. When a view's pipeline (or a view it is built on) has `$group`, `$sort` or another stage that needs all its input, even the first few documents need the whole pipeline, so it does not run and suggests `{force: true}` or the underlying collection.
 - Fields are ordered by their average position in the documents, children right after their parent.
+- `$sample` favours large documents (measured in [mt.bigdocs()](#mtbigdocs-large-documents-in-a-collection)): when large and small documents have different fields, `present` leans toward the large ones.
 - `number` covers int and double (the shell cannot tell them apart); `long` and `decimal` are listed separately. A field with several types (like `amount` above, null in 13% of documents) is often a hint of a data problem.
+
+### mt.bigdocs(): large documents in a collection
+
+Whether a collection has unusually large documents, and roughly how large. It only samples and never scans the collection.
+
+```js
+mt.bigdocs('orders')                       // sample 200 documents for the size distribution (p50, p95, largest) and the 10 largest
+mt.bigdocs('orders', {sample: 1000})       // sample more
+mt.bigdocs('orders', {minKB: 512})         // list only sampled documents of 512 KB or more
+```
+
+The header shows what reading the sample was estimated to cost from the average size (`estimatedReadBytes`) apart from what the sampled documents actually add up to (`sampledDocBytes`); with a long tail of large documents the latter is much larger. Below it, how many sampled documents fall in 0–16 KB, 16–64 KB, 64–256 KB, 256 KB–1 MB, 1–8 MB and 8–16 MB, and the largest `_id`s, with those over 8 MB marked (the document limit is 16 MB).
+
+This collection has 8000 documents, most of them 2 KB, with 250 of 300 KB and 50 of 2 MB, written in shuffled order:
+
+```
+> mt.bigdocs('events')
+-- db.getSiblingDB('shop').getCollection('events').aggregate([{$sample: {size: 200}}, {$project: {_id: 1, size: {$bsonSize: '$$ROOT'}}}])
+                ns: shop.events
+             count: 8000
+            avgDoc: 27.5 KB
+           sampled: 200
+          maxBytes: 32.0 MB
+estimatedReadBytes: 5.4 MB
+   sampledDocBytes: 15.1 MB
+        sampledAvg: 77.5 KB
+               p50: 2.0 KB
+               p95: 300.0 KB
+         sampleMax: 2.0 MB
+
+── size distribution (of the sample) ──
++-------------+------+------+
+| range       | docs | %    |
++-------------+------+------+
+| 0–16 KB     |  153 | 76.5 |
+| 16–64 KB    |   16 |    8 |
+| 64–256 KB   |    0 |    0 |
+| 256 KB–1 MB |   28 |   14 |
+| 1–8 MB      |    3 |  1.5 |
+| 8–16 MB     |    0 |    0 |
++-------------+------+------+
+6 rows in set
+
+── largest sampled documents ──
++------+----------+
+| _id  | size     |
++------+----------+
+| 1623 |   2.0 MB |
+| 3041 |   2.0 MB |
+| 6407 |   2.0 MB |
+| 2537 | 300.0 KB |
+| 3883 | 300.0 KB |
+| 6703 | 300.0 KB |
+| 3485 | 300.0 KB |
+| 2536 | 300.0 KB |
+| 3157 | 300.0 KB |
+| 4669 | 300.0 KB |
++------+----------+
+10 rows in set  (showing the first 10 of 200 rows)
+Note: the sample average (77.5 KB) is 2.8 times the collection average (27.5 KB): $sample favours large documents, so the distribution, p50 and p95 above are skewed upward; good for finding large documents, not for estimating how many there are
+Note: sampleMax and p95 are of the sample only, not the largest in the collection; a sample can miss a few rare large documents, so sample more or query by condition
+```
+
+- **Only a sample**: `sampleMax` and `p95` are of the sample only, so a few rare large documents may be missed; sample more or query by condition.
+- **`$sample` favours large documents**: it uses WiredTiger's random cursor. Measured on 8.0, in a collection where documents of 300 KB or more are 3.7%, about 15% of the sample were that large when written in shuffled order, and about 35% when written in order of size. In the example above the sample average is over 4 times the collection average (`avgDoc` from `$collStats`), and the distribution, p50 and p95 run high. So it is good for **finding** large documents, not for estimating their share; when the two averages differ a lot, a note says so.
+- **How much it reads**: 200 documents by default, but at most `maxBytes` (32 MB by default) ÷ the average size. An average cannot bound what is actually read, so it stops once the sample adds up to `maxBytes` (reading at most one batch more), and says so under the table; what the server already read cannot be undone. From 4.4 the server sizes documents with `$bsonSize` and sends back only `_id` and size (it still reads the documents), 10 per batch; before 4.4 documents are read back and sized in the shell.
+- The `$sample` checks are those of `mt.desc()`: views and time series collections take the first few documents by default; sampling 5% or more of a large collection is refused.
+- For array lengths, see the `maxLen` column of `mt.desc()`.
 
 ### mt.frag(): reusable disk space
 

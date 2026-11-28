@@ -86,7 +86,7 @@ run('mt.cmds', function () { mt.cmds(); }, ['── 运行状态 ──', '─�
   '| mt.ps({secs, ns, all, sort}) | SHOW PROCESSLIST ', 'mt.config({showCmd: false})', "mt.help('ps') 看某个命令的详细用法"]);
 // 每个命令都有中英文的详细帮助
 var ALL_CMDS = ['host', 'latency', 'desc', 'planCache', 'check', 'ps', 'slow', 'top', 'locks', 'txns', 'repl', 'dbs', 'colls', 'frag', 'idx', 'unusedIdx', 'dupIdx', 'builds',
-  'explain', 'explainLog', 'logQuery', 'conns', 'oplog', 'status', 'cache', 'ttl', 'log', 'vars', 'engine', 'qstats', 'rsconf', 'profile', 'shards', 'balancer', 'pool', 'users', 'mem', 'cursors', 'flow', 'initialSync', 'concern', 'elections', 'conflicts', 'cmdstats', 'hot', 'bigops'];
+  'explain', 'explainLog', 'logQuery', 'conns', 'oplog', 'status', 'cache', 'ttl', 'log', 'vars', 'engine', 'qstats', 'rsconf', 'profile', 'shards', 'balancer', 'pool', 'users', 'mem', 'cursors', 'flow', 'initialSync', 'concern', 'elections', 'conflicts', 'cmdstats', 'hot', 'bigops', 'bigdocs'];
 run('mt.help each command', function () {
   var bad = [];
   ['zh', 'en'].forEach(function (lang) {
@@ -99,7 +99,7 @@ run('mt.help each command', function () {
   });
   mt.config({ lang: 'zh' });
   print(bad.length ? 'bad: ' + bad.join(' ') : 'all ' + ALL_CMDS.length + ' ok');
-}, ['all 46 ok']);
+}, ['all 47 ok']);
 run('mt.help one', function () { mt.help('mt.slow()'); mt.cmds('ps'); }, ['mt.slow() — 慢查询（profiler）    MySQL: mysql.slow_log', '用法：', '选项：', '输出：', '说明：', '另见：mt.explainLog()',
   'mt.ps() — 正在执行的操作', 'opid          操作 ID']);
 run('mt.help unknown', function () { mt.help('nope'); }, ["没有叫 nope 的命令。可以看：'host'、'mem'、'vars'"]);
@@ -1129,8 +1129,8 @@ dsc.o.createIndex({ s: 1 }); dsc.o.createIndex({ s: 1, a: 1 });
 for (var pi = 0; pi < 3; pi++) dsc.o.find({ s: 'x', a: 1 }).toArray();
 run('mt.desc', function () { mt.desc(dsc.o, { table: true }); }, [
   "aggregate([{$sample: {size: 1000}}])", 'ns: mtdesc.o', 'type: collection', 'count: 3', 'avgDoc: ', 'sampled: 3', 'sampledAvg: ', 'sampledBytes: ', 'indexes: _id_, s_1, s_1_a_1',
-  '| field ', '| a     | number 67%, long 33% ', '| s     | string ', '| n     | null 50%, number 50% |   66.7% |', '| sub.k | number ', '| sub.j | bool ',
-  '| arr   | array<object> ', '| arr.q | number ', '| tags  | array<string> ', '[t]', '| when  | date '
+  '| field ', '| a     | number 67%, long 33% ', '| s     | string ', '| n     | null 50%, number 50% |        |   66.7% |', '| sub.k | number ', '| sub.j | bool ',
+  '| arr   | array<object> ', '| arr.q | number ', '| tags  | array<string> ', '[t]', '| when  | date ', '| maxLen |'
 ]);
 run('mt.desc order', function () {
   // 抽样顺序随机，字段顺序要稳定：按在父文档里的平均位置排（when 在第 3 条里排第 4，和 n 一样，按名字排在 n 后面）
@@ -1164,6 +1164,41 @@ run('mt.desc maxBytes', function () {
 }, ['capped']);
 run('mt.planCache', function () { mt.planCache('mtdesc.o', { table: true }); }, ['| shape ', '| plan ', '{s: x, a: 1}', 'IXSCAN']);
 run('mt.planCache hash none', function () { mt.planCache(dsc.o, { hash: 'NOPE' }); }, ['Empty set']);
+// mt.desc 的 maxLen：抽到的最长的数组；没有数组的集合不显示这一列
+run('mt.desc maxLen', function () {
+  dsc.arrs.insertMany([{ x: [1, 2, 3, 4, 5] }, { x: [1] }, { y: 1 }]);
+  var a = capOut(function () { mt.desc(dsc.arrs, { showCmd: false, table: true }); }), b = capOut(function () { mt.desc(dsc.big, { sample: 5, showCmd: false, table: true }); });
+  var o0 = capOut(function () { mt.desc(dsc.o, { showCmd: false, table: true }); });
+  print(/\| x +\| array<number> \| +5 \|/.test(a) && /\| arr +\| array<object> +\| +1 \|/.test(o0) && /\| s +\| string +\| +\|/.test(o0) ? 'ok longest' : a + '\n' + o0);
+  print(b.indexOf('maxLen') < 0 ? 'ok no arrays' : b);
+}, ['ok longest', 'ok no arrays']);
+// mt.bigdocs：29 条 1 KB 和 1 条 9 MB 的文档，要抽的比集合多时 $sample 全部取回（集合小，没有拦），结果是确定的
+run('mt.bigdocs', function () {
+  var bn = 'mtbd' + Math.floor(Math.random() * 1000), bd = db.getSiblingDB(bn), kb = new Array(1001).join('k');
+  for (var i = 0; i < 29; i++) bd.c.insertOne({ _id: i, s: kb });
+  bd.c.insertOne({ _id: 'big', s: new Array(9 * 1048576 + 1).join('B') });
+  var out = capOut(function () { mt.bigdocs(bn + '.c'); });
+  var v44 = hideOk;
+  print(out.indexOf("-- db.getSiblingDB('" + bn + "').getCollection('c').aggregate([{$sample: {size: 200}}" + (v44 ? ", {$project: {_id: 1, size: {$bsonSize: '$$ROOT'}}}])" : '])，4.4 之前没有 $bsonSize')) === 0 ? 'ok cmd' : out);
+  print(/\n +count: 30\n/.test(out) && /\n +sampled: 30\n/.test(out) && /\n +sampleMax: 9\.0 MB\n/.test(out) && /\n +p50: (1\.0 KB|10\d\d B)\n/.test(out) && /\n +p95: (1\.0 KB|10\d\d B)\n/.test(out) ? 'ok head' : out);
+  print(/\| 0–16 KB +\| +29 \| +96\.7 \|/.test(out) && /\| 8–16 MB +\| +1 \| +3\.3 \|/.test(out) && /\| 1–8 MB +\| +0 \| +0 \|/.test(out) ? 'ok dist' : out);
+  print(/\| big +\| 9\.0 MB \| 超过 8 MB，离 16 MB 的上限不远了 \|/.test(out) && out.indexOf('注意：sampleMax、p95 只是抽到的这些里的') >= 0 ? 'ok top' : out);
+  var mk = capOut(function () { mt.bigdocs(bn + '.c', { minKB: 512, showCmd: false }); });
+  print(mk.indexOf('── 抽到的 512.0 KB 以上的文档 ──') >= 0 && /\| big \| 9\.0 MB \|/.test(mk) && !/\| 3 +\| 1\.0 KB/.test(mk) ? 'ok minKB' : mk);
+  var bc = capOut(function () { mt.bigdocs(bn + '.c', { maxBytes: 100 * 1024, showCmd: false }); });
+  print(/\n +sampled: 1\n/.test(bc) && bc.indexOf('注意：按平均大小只抽了 1 条（要的是 200 条）') >= 0 ? 'ok byCap' : bc);
+  // 视图取前几条（按插入顺序）：第一条就是 9 MB，到了 maxBytes 就停
+  bd.vb.insertOne({ _id: 'first', s: new Array(2 * 1048576 + 1).join('B') }); for (var j = 0; j < 5; j++) bd.vb.insertOne({ _id: j });
+  bd.createView('v', 'vb', []);
+  var vv = capOut(function () { mt.bigdocs(bn + '.v', { maxBytes: 1048576, showCmd: false }); });
+  print(/\n +sampled: 1\n/.test(vv) && vv.indexOf('注意：取的是前 1 条，不是随机抽样') >= 0 && vv.indexOf('注意：抽到的加起来 2.0 MB，到了 maxBytes（1.0 MB）就停了，只有 1 条，不是 200 条') >= 0 ? 'ok capped' : vv);
+  print(/集合 .*\.nope 不存在/.test(capOut(function () { mt.bigdocs(bn + '.nope'); })) ? 'ok missing' : 'missing?');
+  // $sample 偏向大文档：抽到的平均比全集合的平均大很多时提示（用 _sizes 直接给抽到的大小）
+  var bi = capOut(function () { mt.bigdocs(bn + '.c', { showCmd: false, _sizes: [1048576, 1048576, 1024, 1024] }); });
+  print(/注意：抽到的平均（512\.5 KB）是全集合平均（\d+\.\d KB）的 \d+(\.\d)? 倍：\$sample 偏向大文档/.test(bi) ? 'ok biased' : bi);
+  print(out.indexOf('偏向大文档') < 0 ? 'ok not biased' : out);
+  bd.dropDatabase();
+}, ['ok cmd', 'ok head', 'ok dist', 'ok top', 'ok minKB', 'ok byCap', 'ok capped', 'ok missing', 'ok biased', 'ok not biased']);
 run('mt.desc missing', function () { mt.desc('nope_no_such'); }, ['mongotab: 集合 test.nope_no_such 不存在']);
 dsc.dropDatabase();
 run('reload', function () { load('mongotab.js'); t([{ ok: 1 }]); }, ['MongoTab ' + mt.version, '| ok |']);
