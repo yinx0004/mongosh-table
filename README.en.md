@@ -481,7 +481,7 @@ Collects common problems into one table: each check gets OK / WARN / CRIT / UNKN
 ```js
 mt.check()                  // every check
 mt.check({issues: true})    // only WARN / CRIT / UNKNOWN
-mt.check({quick: true})     // skip per-collection checks (indexes, TTL, disk space)
+mt.check({quick: true})     // skip per-collection checks (indexes, TTL, reusable disk space)
 mt.check({deep: true})      // run the per-collection checks even when the server is under pressure (skipped by default)
 mt.check({maxColls: 5000, budgetMs: 120000})   // per-collection checks stop after 5000 collections or 2 minutes; 0 = no limit
 mt.check({thresholds: {lag: [30, 300], oplog: [48, 6]}})   // other thresholds for this run
@@ -500,6 +500,7 @@ mt.config({checkThresholds: {longOps: [600, 3600]}})      // change the session'
 | Read/write tickets | in use / total (from 7.0 the total adjusts itself; the current total is used) | >= 80% | >= 95% | `tickets` |
 | Lock queue | `globalLock.currentQueue` readers + writers | >= 5 | >= 50 | `queue` |
 | Connections | current / (current + available) | >= 80% | >= 95% | `conns` |
+| Disk space (data directory) | fsUsedSize / fsTotalSize from `dbStats`: the file system holding the data directory; logs or a journal on another disk are not included | >= 80% | >= 90% | `disk` |
 | Long-running operations | client operations | over 60 s | over 600 s | `longOps` (seconds) |
 | Lock waits / long transactions | `waitingForLock` / open 30+ s | any | | long transactions: `txns` (seconds) |
 | TTL thread / profiler | `ttlMonitorEnabled` / a database at level 2 | stopped / any | | |
@@ -517,33 +518,34 @@ An instance with problems: fsyncLock left on (writes queue behind it), the TTL t
    host: db1
 version: 7.0.48
    role: PRIMARY (rs0)
- uptime: 19s
-+---------------------------+--------+------------------------------------------------------------------+-----------------------------------------------------------------+
-| check                     | status | value                                                            | advice                                                          |
-+---------------------------+--------+------------------------------------------------------------------+-----------------------------------------------------------------+
-| Startup warnings          | WARN   | 2 lines: Access control is not enabled for the database. Read... | mt.log({startup: true})                                         |
-| Writes locked (fsyncLock) | CRIT   | locked                                                           | unless a backup or someone meant it: db.fsyncUnlock()           |
-| FCV                       | OK     | FCV 7.0, binary 7.0                                              |                                                                 |
-| Replica set members       | OK     | 1 member, all healthy                                            | mt.repl()                                                       |
-| Replication lag           | OK     | 0s                                                               | mt.repl()                                                       |
-| Oplog window              | INFO   | 8s, not full yet (0.2% used), too early to estimate how much ... | mt.oplog()                                                      |
-| Cache used                | OK     | 0.2% (15.1 MB / 7.3 GB)                                          | mt.cache()                                                      |
-| Cache dirty               | OK     | 0.0% (0 B)                                                       | mt.status()                                                     |
-| Read/write tickets        | OK     | read 1/10, write 1/10                                            | mt.ps()                                                         |
-| Lock queue                | OK     | readers 0, writers 3                                             | mt.locks()                                                      |
-| Connections               | OK     | 10 / 8192 (0.1%)                                                 | mt.conns()                                                      |
-| Long-running operations   | OK     | none over 60 seconds                                             |                                                                 |
-| Lock waits                | WARN   | 1                                                                | mt.locks()                                                      |
-| Long transactions         | OK     | none open 30 seconds or more                                     |                                                                 |
-| Index builds              | OK     | 0                                                                |                                                                 |
-| TTL thread                | WARN   | stopped                                                          | unless stopped on purpose: setParameter ttlMonitorEnabled: true |
-| Profiler                  | OK     | no database at level 2                                           |                                                                 |
-| TTL overdue               | WARN   | 1 overdue by over 1 hour, worst 5h 30m                           | mt.ttl()                                                        |
-| Redundant indexes         | WARN   | 1, 116.0 KB in total                                             | mt.dupIdx()                                                     |
-| Unused indexes            | INFO   | up only 19s; check again after 7 days                            | mt.unusedIdx()                                                  |
-| Reusable disk space       | OK     | 0 B / 1.4 MB (0.0%)                                              |                                                                 |
-+---------------------------+--------+------------------------------------------------------------------+-----------------------------------------------------------------+
-CRIT 1, WARN 5, OK 13, INFO 2 (per-collection checks: 2/2 collections)
+ uptime: 2m 58s
++-----------------------------+--------+------------------------------------------------------------------+-----------------------------------------------------------------+
+| check                       | status | value                                                            | advice                                                          |
++-----------------------------+--------+------------------------------------------------------------------+-----------------------------------------------------------------+
+| Startup warnings            | WARN   | 2 lines: Access control is not enabled for the database. Read... | mt.log({startup: true})                                         |
+| Writes locked (fsyncLock)   | CRIT   | locked                                                           | unless a backup or someone meant it: db.fsyncUnlock()           |
+| FCV                         | OK     | FCV 7.0, binary 7.0                                              |                                                                 |
+| Replica set members         | OK     | 1 member, all healthy                                            | mt.repl()                                                       |
+| Replication lag             | OK     | 0s                                                               | mt.repl()                                                       |
+| Oplog window                | INFO   | 2m 20s, not full yet (0.9% used), too early to estimate how m... | mt.oplog()                                                      |
+| Cache used                  | OK     | 0.6% (46.5 MB / 7.3 GB)                                          | mt.cache()                                                      |
+| Cache dirty                 | OK     | 0.0% (0 B)                                                       | mt.status()                                                     |
+| Read/write tickets          | OK     | read 1/10, write 4/10                                            | mt.ps()                                                         |
+| Lock queue                  | WARN   | readers 0, writers 6                                             | mt.locks()                                                      |
+| Connections                 | OK     | 37 / 8192 (0.5%)                                                 | mt.conns()                                                      |
+| Disk space (data directory) | OK     | 59.2% (34.8 GB / 58.8 GB)                                        | mt.dbs()                                                        |
+| Long-running operations     | OK     | none over 60 seconds                                             |                                                                 |
+| Lock waits                  | WARN   | 3                                                                | mt.locks()                                                      |
+| Long transactions           | OK     | none open 30 seconds or more                                     |                                                                 |
+| Index builds                | OK     | 0                                                                |                                                                 |
+| TTL thread                  | WARN   | stopped                                                          | unless stopped on purpose: setParameter ttlMonitorEnabled: true |
+| Profiler                    | OK     | no database at level 2                                           |                                                                 |
+| TTL overdue                 | WARN   | 1 overdue by over 1 hour, worst 5h 32m                           | mt.ttl()                                                        |
+| Redundant indexes           | WARN   | 1, 20.0 KB in total                                              | mt.dupIdx()                                                     |
+| Unused indexes              | INFO   | up only 2m 58s; check again after 7 days                         | mt.unusedIdx()                                                  |
+| Reusable disk space         | OK     | 132.0 KB / 592.0 KB (22.3%)                                      |                                                                 |
++-----------------------------+--------+------------------------------------------------------------------+-----------------------------------------------------------------+
+CRIT 1, WARN 6, OK 13, INFO 2 (per-collection checks: 4/4 collections)
 ```
 
 - A check that cannot run (e.g. no privilege) becomes UNKNOWN with the reason; the others still run.
@@ -624,11 +626,12 @@ only the first 5 are listed and there are more: {limit: 0} lists them all, or na
 mt.cursors()                // counts, and each idle cursor
 mt.cursors({secs: 600})     // only cursors idle for 10 minutes or more
 mt.cursors({ns: 'shop'})    // only one database; 'shop.orders' works too
+mt.cursors({interval: 0})   // getMore as a total since startup, no waiting
 ```
 
 | Field | Meaning |
 |---|---|
-| header | `open` cursors open now, `noTimeout` of those with noCursorTimeout, `pinned` being read now, `timedOut` closed for being idle since startup, `totalOpened` opened since startup (5.0+), `cursorTimeout` and `sessionTimeout` (see below) |
+| header | `open` cursors open now, `noTimeout` of those with noCursorTimeout, `pinned` being read now, `timedOut` closed for being idle since startup, `totalOpened` opened since startup (5.0+), `getMore/s` getMore operations per second (`opcounters.getmore`, sampled twice 1 s apart), `opened/s` cursors opened per second (5.0+), `cursorTimeout` and `sessionTimeout` (see below) |
 | `cursorId` | cursor ID, needed to close it |
 | `shard` | through a mongos, the shard the cursor is on |
 | `idleSecs` / `ageSecs` | seconds idle, and seconds since it was opened |
@@ -636,16 +639,18 @@ mt.cursors({ns: 'shop'})    // only one database; 'shop.orders' works too
 | `flags` | `noTimeout`, `tailable`, `awaitData` |
 | `command` | the command that opened the cursor: the find filter or the aggregate pipeline; the program's `comment` comes first if it set one; cursor settings such as `batchSize` are left out |
 
-Below are cursors left part way through by a few programs on MongoDB 7.0: an export job that set noCursorTimeout and stopped after 3000 documents, a report with `comment: 'daily-report'`, and two queries that only fetched their first batch.
+Below are cursors left part way through by a few programs on MongoDB 7.0: an export job that set noCursorTimeout and stopped after its first batch of 1000 documents, a report with `comment: 'daily-report'`, and two queries that only fetched their first batch. Another program keeps reading in batches (over 2000 getMores a second); the last row is the cursor it is part way through at that moment.
 
 ```
 > mt.cursors()
--- db.serverStatus().metrics.cursor; getParameter cursorTimeoutMillis, localLogicalSessionTimeoutMinutes; aggregate([{$currentOp: {allUsers: true, idleCursors: true}}, {$match: {type: 'idleCursor'}}])
-          open: 4
+-- db.serverStatus().metrics.cursor, opcounters.getmore; sampled twice 1 s apart, /s values are per second; getParameter cursorTimeoutMillis, localLogicalSessionTimeoutMinutes; aggregate([{$currentOp: {allUsers: true, idleCursors: true}}, {$match: {type: 'idleCursor'}}])
+          open: 5
      noTimeout: 1
         pinned: 0
       timedOut: 0
-   totalOpened: 9
+   totalOpened: 27700
+     getMore/s: 2125.2
+      opened/s: 425.4
  cursorTimeout: 10m 0s
 sessionTimeout: 30m 0s
 
@@ -653,10 +658,10 @@ sessionTimeout: 30m 0s
 +---------------------+----------------+----------+---------+------+---------+-----------+-------------------------------------+--------------------------------------------------------------+
 | cursorId            | ns             | idleSecs | ageSecs | docs | batches | flags     | plan                                | command                                                      |
 +---------------------+----------------+----------+---------+------+---------+-----------+-------------------------------------+--------------------------------------------------------------+
-| 4382608709592319410 | shop.orders    |      106 |     106 | 3000 |       3 | noTimeout | COLLSCAN                            | {find: orders, filter: {}, projection: {orderNo: 1, amoun... |
-| 5178228565502310856 | shop.orders    |       66 |      66 |  500 |       1 |           | IXSCAN { status: 1, createdAt: -1 } | {comment: daily-report, aggregate: orders, pipeline: [{$m... |
-| 5282542937179335357 | shop.orders    |       36 |      36 |  101 |       1 |           | IXSCAN { status: 1, createdAt: -1 } | {find: orders, filter: {status: new}, sort: {createdAt: -1}} |
-| 8019749106198471030 | shop.customers |       36 |      36 |    2 |       1 |           | COLLSCAN                            | {find: customers, filter: {}}                                |
+| 1713474096017417020 | shop.orders    |      106 |     106 | 1000 |       1 | noTimeout | COLLSCAN                            | {find: orders, filter: {}, projection: {orderNo: 1, amoun... |
+| 6810325218194392167 | shop.orders    |       86 |      86 |  500 |       1 |           | IXSCAN { status: 1, createdAt: -1 } | {comment: daily-report, aggregate: orders, pipeline: [{$m... |
+| 6727397849901988215 | shop.orders    |       66 |      66 |  101 |       1 |           | IXSCAN { status: 1, createdAt: -1 } | {find: orders, filter: {status: new}, sort: {createdAt: -1}} |
+| 6354901462485508135 | shop.customers |       66 |      66 |    2 |       1 |           | COLLSCAN                            | {find: customers, filter: {}}                                |
 +---------------------+----------------+----------+---------+------+---------+-----------+-------------------------------------+--------------------------------------------------------------+
 4 rows in set
 Note: noCursorTimeout cursors: 1; cursorTimeout does not apply to them, so if the program neither reads them to the end nor closes them they may stay on the server; close unused ones with killCursors
@@ -1820,9 +1825,12 @@ Like MySQL's `INFORMATION_SCHEMA.INNODB_TRX`. Transactions exist since MongoDB 4
 mt.txns()                 // open longest first
 mt.txns({secs: 10})       // only those open for 10 seconds or more
 mt.txns({sort: 'asc'})    // shortest first; or a sort document such as {client: 1}
+mt.txns({interval: 0})    // header counts since startup, no waiting
 ```
 
-It runs the `$currentOp` aggregation (with idle connections and sessions) and keeps entries with a `transaction` field; transactions idle between statements are included (`type: idleSession`).
+The header comes from `db.serverStatus().transactions`, sampled twice 1 second apart: `open` / `active` / `inactive` are the transactions open now (those running a statement, those idle between statements), `prepared` those already prepared (4.2+), `started` / `committed` / `aborted` how many started, committed and aborted per second, and `aborted%` the share aborted in the period (aborted ÷ (committed + aborted)), not the eventual failure rate of one batch of transactions.
+
+The table below runs the `$currentOp` aggregation (with idle connections and sessions) and keeps entries with a `transaction` field; transactions idle between statements are included (`type: idleSession`).
 
 | Column | Meaning |
 |---|---|
@@ -1837,12 +1845,21 @@ It runs the `$currentOp` aggregation (with idle connections and sessions) and ke
 
 ```
 > mt.txns()
--- db.getSiblingDB('admin').aggregate([{$currentOp: {allUsers: true, idleConnections: true}}]) → transaction
-+--------------------------------------+-----------+-------+----------+------------+----------+-------------------------+-----------+------+---------------------+----------------+----+
-| lsid                                 | txnNumber | state | openSecs | activeSecs | idleSecs | start                   | expiresIn | opid | client              | app            | ns |
-+--------------------------------------+-----------+-------+----------+------------+----------+-------------------------+-----------+------+---------------------+----------------+----+
-| 02581e23-79b1-42d1-80e5-e71a10e947a7 |         3 | idle  |        0 |          0 |        0 | 2026-11-22 08:26:06.151 |        60 |      | 192.168.117.5:45476 | mongosh 2.14.2 |    |
-+--------------------------------------+-----------+-------+----------+------------+----------+-------------------------+-----------+------+---------------------+----------------+----+
+-- db.serverStatus().transactions; sampled twice 1 s apart, /s values are per second; db.getSiblingDB('admin').aggregate([{$currentOp: {allUsers: true, idleConnections: true}}]) → transaction
+       open: 1
+     active: 0
+   inactive: 1
+   prepared: 0
+  started/s: 296.6
+committed/s: 267
+  aborted/s: 29.6
+   aborted%: 10
+
++--------------------------------------+-----------+-------+----------+------------+----------+-------------------------+-----------+------+-----------------+---------------+----+
+| lsid                                 | txnNumber | state | openSecs | activeSecs | idleSecs | start                   | expiresIn | opid | client          | app           | ns |
++--------------------------------------+-----------+-------+----------+------------+----------+-------------------------+-----------+------+-----------------+---------------+----+
+| 99ee5728-99e7-4eb0-a160-79133140133f |         1 | idle  |       30 |          0 |       30 | 2026-11-28 16:53:29.988 |        30 |      | 127.0.0.1:50318 | order-service |    |
++--------------------------------------+-----------+-------+----------+------------+----------+-------------------------+-----------+------+-----------------+---------------+----+
 1 row in set
 ```
 
