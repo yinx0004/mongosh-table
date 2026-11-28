@@ -991,19 +991,24 @@ run('timeout mt.ps', function () { timeoutAll(function () { mt.ps({ all: true, l
 // profiler（slowms 0）和慢日志里都有这一条，带 writeConflicts 和 MaxTimeMSExpired
 run('mt.conflicts quick', function () { mt.conflicts({ quick: true, interval: 0, showCmd: false }); }, ['conflicts: ', 'updated: ', '── 执行中、发生过写冲突的操作 ──']);
 if (vmaj >= 4) {
-  var cfd = db.getSiblingDB('mtcf'); cfd.dropDatabase(); cfd.c.insertOne({ _id: 1, n: 0 }); cfd.runCommand({ profile: 1, slowms: 0 });
+  var cfd = db.getSiblingDB('mtcf'); cfd.dropDatabase(); cfd.c.insertOne({ _id: 1, n: 0 }); cfd.d.insertOne({ _id: 1, n: 0 }); cfd.runCommand({ profile: 1, slowms: 0 });
   var cfs = db.getMongo().startSession();
   cfs.startTransaction();
   cfs.getDatabase('mtcf').getCollection('c').updateOne({ _id: 1 }, { $inc: { n: 1 } });
+  cfs.getDatabase('mtcf').getCollection('d').updateOne({ _id: 1 }, { $inc: { n: 1 } });
   try { cfd.runCommand({ update: 'c', updates: [{ q: { _id: 1 }, u: { $inc: { n: 10 } } }], maxTimeMS: 300 }); } catch (e) {}
+  try { cfd.runCommand({ findAndModify: 'd', query: { _id: 1 }, update: { $inc: { n: 10 } }, maxTimeMS: 300 }); } catch (e) {}   // 操作类型要分开：findAndModify
   cfs.abortTransaction(); cfs.endSession();
   cfd.runCommand({ profile: 0, slowms: 100 });
   run('mt.conflicts profile', function () { mt.conflicts('mtcf.c', { interval: 0, minutes: 5, table: true }); }, [
-    "each db: system.profile.find().sort({$natural: -1})", '── 最近 5 分钟有写冲突的操作（按集合和写法） ──', '| mtcf.c | {_id: ?} |   1 |', '| MaxTimeMSExpired 1 |', '| 1 (',
-    '冲突集中在：集合 mtcf.c（100%），写法 {_id: ?}（100%），_id 1 100%', '注意：来源：profiler（mtcf', 'failed 是有冲突、最后也失败了的条数'
+    "each db: system.profile.find().sort({$natural: -1})", '── 最近 5 分钟有写冲突的操作（按集合、操作和写法） ──', '| mtcf.c | update | {_id: ?} |   1 |', '| MaxTimeMSExpired 1 |', '| 1 (',
+    '冲突集中在：集合 mtcf.c（100%），写法 update {_id: ?}（100%），_id 1 100%', '注意：来源：profiler（mtcf', 'failed 是有冲突、最后也失败了的条数'
   ]);
-  run('mt.conflicts log', function () { mt.conflicts('mtcf', { interval: 0, source: 'log', showCmd: false, table: true }); }, [
-    '| mtcf.c | {_id: ?} |   1 |', '| MaxTimeMSExpired 1 |', '注意：来源：慢日志（getLog 只有最近的'
+  run('mt.conflicts log', function () { mt.conflicts('mtcf.c', { interval: 0, source: 'log', showCmd: false, table: true }); }, [
+    '| mtcf.c | update | {_id: ?} |   1 |', '| MaxTimeMSExpired 1 |', '注意：来源：慢日志（getLog 只有最近的'
+  ]);
+  run('mt.conflicts findAndModify', function () { mt.conflicts('mtcf.d', { interval: 0, minutes: 5, showCmd: false, table: true }); }, [
+    '| mtcf.d | findAndModify | {_id: ?} |   1 |', '冲突集中在：集合 mtcf.d（100%），写法 findAndModify {_id: ?}（100%），_id 1 100%'
   ]);
   run('mt.conflicts none', function () { mt.conflicts('mtcf.nosuch', { interval: 0, showCmd: false }); }, ['最近 10 分钟记录下来的操作里没有写冲突']);
   run('mt.conflicts en', function () { mt.config({ lang: 'en' }); try { mt.conflicts('mtcf.c', { interval: 0, showCmd: false, table: true }); } finally { mt.config({ lang: 'zh' }); } }, [
