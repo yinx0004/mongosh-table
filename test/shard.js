@@ -86,6 +86,14 @@ run('mongos: mt.balancer help', function () { mt.help('balancer'); }, ['mt.balan
 
 // 经 mongos 时其他命令：能用的照常输出，只能连 mongod 的打印一行说明
 run('mongos: mt.status', function () { mt.status({ interval: 0, cols: 'role' }); }, ['role: mongos']);
+// mt.cmdstats 在 mongos 上也能用：是 mongos 自己收到的命令
+run('mongos: mt.cmdstats', function () {
+  db.getSiblingDB('shop').orders.find({ customerId: 1 }).toArray();
+  var out = capOut(function () { mt.cmdstats({ interval: 0, category: 'read' }); });
+  print(out.indexOf('-- db.serverStatus().metrics.commands') === 0 && /\| find +\| READ +\| +\d+ \| +\d+ \| +[\d.]+ \|/.test(out) ? 'find on mongos' : out);
+  var g = capOut(function () { mt.cmdstats({ groupBy: 'category', showCmd: false }); });
+  print(/\| category +\| commands +\| ops\/s /.test(g) && /\| MONITOR /.test(g) ? 'sampled group' : g);
+}, ['find on mongos', 'sampled group']);
 run('mongos: mt.vars', function () { mt.vars('ttlMonitor'); }, ['-- db.adminCommand({getParameter: ']);
 run('mongos: mt.users', function () { mt.users(); }, ['-- db.adminCommand({usersInfo: {forAllDBs: true}})', 'authorization: disabled', '── 用户 ──', '注意：没开认证']);
 // mongos 上没有 WiredTiger 缓存：没有 cacheMax 和缓存那一行，tcmalloc 的几行照常

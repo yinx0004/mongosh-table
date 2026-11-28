@@ -373,6 +373,7 @@ mt.config({tz: '+08:00', limit: 100})        // change them for this session
 | mt.slow({ms, ns, sort}) | mysql.slow_log                    | Slow operations from system.profile; current db unless you pass 'db'; ms = minimum milliseconds, ns = collection, sort: 'desc' newest first (default) / 'asc' / 'ms' slowest first                                    |
 | mt.profile('db')        | SHOW VARIABLES LIKE 'slow_query%' | Profiler settings: each database's level and filter, how much system.profile holds and how far back; slowms and sampleRate are instance-wide; all databases by default, or pass 'db'                                  |
 | mt.qstats({interval})   | SHOW STATUS LIKE 'Handler%'       | Query efficiency: keys and documents examined, documents returned, examined per returned, collection scans, in-memory sorts, write conflicts, plan cache hits; interval = seconds to sample, 0 = totals since startup |
+| mt.cmdstats({groupBy})  | SHOW STATUS LIKE 'Com_%'          | Commands per second, failures and share by command; groupBy: 'category' sums by category                                                                                                                              |
 | mt.log({n, grep, sev})  | performance_schema.error_log      | Recent log lines (getLog); n = lines, grep = text or regex, sev: 'W' = warnings and worse, startup = startup warnings                                                                                                 |
 | mt.explain(cursor)      | EXPLAIN [ANALYZE]                 | Query plan as a table: index, rows scanned and returned, and time per stage; flags full scans and in-memory sorts; plan only by default, nothing runs; analyze: true runs it for rows scanned and time                |
 | mt.explainLog(n | line) | EXPLAIN on a slow log query       | Explain a query from a slow log: first what the log recorded about the real run, then the current plan, noting if the plan changed; n is a row of mt.slow() / mt.log(), or pass a whole log line or a command         |
@@ -465,10 +466,10 @@ All of them:
   - They also stop when open files plus connections get close to 80% of the limit (`maxOpenFiles`), which cannot be turned off. How often they look depends on how much room is left below 80%: a collection opens at most 65 files (itself and up to 64 indexes), and they stop once less than 65 is left, so MongoTab itself does not push it past 80% (other connections and operations opening files at the same time still can), and with plenty of room they rarely look. When the limit or the open file count is not available (not Linux, or a mongos), a note under the table says the guard is off. The reason: `$collStats` makes WiredTiger open collection and index files that are normally closed. Measured with 3000 collections, `mt.cache()` took mongod from 48 to 9051 open files; with many more collections that can exceed the limit (Too many open files).
   - Commands that list running operations (`mt.ps()`, `mt.conns()`, `mt.locks()`, `mt.txns()`, `mt.builds()`...) use the `$currentOp` aggregation, which returns batches: the `currentOp` command puts everything in one document and fails past 16 MB when there are many connections or sessions. `mt.ps()` filters, sorts and limits on the server, so even in a connection storm only the rows it shows come back (20 by default).
   - `mt.desc()` does not run a `$sample` that would scan a whole view or time series collection; see [mt.desc()](#mtdesc-field-structure-of-a-collection).
-- **Commands that sample twice** (`mt.status()`, `mt.engine()`, `mt.qstats()`, `mt.top()`, `mt.latency()`, `mt.flow()`): when the two samples came from different nodes (the shell reconnected to a new primary after a failover) or mongod restarted in between (`uptime` is less than the first one plus the time in between), the counters cannot be subtracted, so the cumulative values since startup from the second sample are shown instead, with the reason at the top; no negative or absurd rates. When a collection's counters went down (dropped and recreated), it is left out and named under the table. The legacy mongo shell does not reconnect after a mongod restart, so there it fails with a network error.
+- **Commands that sample twice** (`mt.status()`, `mt.engine()`, `mt.qstats()`, `mt.cmdstats()`, `mt.top()`, `mt.latency()`, `mt.flow()`): when the two samples came from different nodes (the shell reconnected to a new primary after a failover) or mongod restarted in between (`uptime` is less than the first one plus the time in between), the counters cannot be subtracted, so the cumulative values since startup from the second sample are shown instead, with the reason at the top; no negative or absurd rates. When a collection's counters went down (dropped and recreated), it is left out and named under the table. The legacy mongo shell does not reconnect after a mongod restart, so there it fails with a network error.
 - **Tell logical from disk sizes**: columns with `logical` in the name are the uncompressed data size (BSON), `disk` is what it actually takes on disk (compressed by WiredTiger), and `cached` is what it takes in the in-memory cache (uncompressed). The three can differ several times over for the same data.
 - **Need monitoring privileges**, such as the `clusterMonitor` role. Without them, or when `mt.repl()` / `mt.oplog()` runs on a standalone server, or `mt.slow()` / `mt.top()` / `mt.locks()` / `mt.cache()` on a mongos, they print a one-line explanation instead of throwing.
-- **Work in both the legacy mongo shell and mongosh**, tested in CI on a replica set for every version. Through a mongos, CI tests `mt.shards()`, `mt.balancer()` and `mt.pool()` (including a shard that cannot be reached), plus `mt.status()`, `mt.vars()`, `mt.mem()` and `mt.cursors()` (they work) and `mt.check()`, `mt.engine()`, `mt.qstats()`, `mt.profile()`, `mt.rsconf()`, `mt.elections()` (they print a one-line explanation); the other commands are not tested through a mongos yet.
+- **Work in both the legacy mongo shell and mongosh**, tested in CI on a replica set for every version. Through a mongos, CI tests `mt.shards()`, `mt.balancer()` and `mt.pool()` (including a shard that cannot be reached), plus `mt.status()`, `mt.vars()`, `mt.mem()`, `mt.cursors()` and `mt.cmdstats()` (they work) and `mt.check()`, `mt.engine()`, `mt.qstats()`, `mt.profile()`, `mt.rsconf()`, `mt.elections()` (they print a one-line explanation); the other commands are not tested through a mongos yet.
 
 ### mt.check(): health check
 
@@ -947,6 +948,71 @@ Note: 90.6 collection scans per second: find them with mt.log('COLLSCAN') or mt.
 - A note is printed at the end when, while sampling, over 100 documents were examined per document returned (and over 1000 per second), there were collection scans, or sorts spilled to disk. `{interval: 0}` shows totals and prints no notes.
 - One-second samples jump around; for trends use `{interval: 10}`.
 - Must run on a mongod.
+
+### mt.cmdstats(): command breakdown
+
+Like MySQL's `SHOW GLOBAL STATUS LIKE 'Com_%'`: how many times each command runs per second, how many fail, and its share of all commands. It runs `db.serverStatus()` and reads its `metrics.commands`; by default it samples twice 1 second apart and lists only the commands that ran in between, most per second first. Works on mongod and mongos.
+
+```js
+mt.cmdstats()                                 // sampled twice 1 s apart
+mt.cmdstats({groupBy: 'category'})            // summed by category
+mt.cmdstats({category: 'WRITE'})              // one category, or an array
+mt.cmdstats({command: ['find', 'getMore']})   // some commands only; a regex works too
+mt.cmdstats({sort: 'failed%'})                // highest failure rate first; also 'failed', 'name'
+mt.cmdstats({interval: 0})                    // one snapshot, totals since startup
+mt.cmdstats({all: true})                      // also list commands that did not run in between
+```
+
+| Column | Meaning |
+|---|---|
+| `command` / `category` | command name, category |
+| `ops` / `failed` | times run, and how many of those returned an error; per second when sampled |
+| `failed%` | `failed` as a share of `ops` |
+| `rejected` | rejected by query settings (8.0+, shown only when there are any) |
+| `share%` | share of all commands by `ops` (all commands, before the `category` and `command` filters) |
+| `commands` / `top` | with `groupBy`: how many commands of this category ran, and the 3 that ran most |
+
+Categories: `READ`, `WRITE`, `AGGREGATION`, `CURSOR`, `HEARTBEAT`, `MONITOR`, `REPLICATION`, `TRANSACTION`, `SESSION`, `DDL`, `SHARDING`, `AUTH`, `METADATA`, `DIAGNOSTIC`, `ADMIN`, `CONNECTIVITY`, `OTHER`.
+
+Here a client is placing orders: inserts, lookups by customer, status updates, and now and then a summary. A third of the `aggregate` calls fail (the summary divides by zero), and by category, writes are half of everything:
+
+```
+> mt.cmdstats()
+-- db.serverStatus().metrics.commands; sampled twice 1 s apart, /s values are per second
++---------------+-------------+-------+----------+---------+--------+
+| command       | category    | ops/s | failed/s | failed% | share% |
++---------------+-------------+-------+----------+---------+--------+
+| find          | READ        | 334.3 |        0 |       0 |   33.8 |
+| insert        | WRITE       | 325.4 |        0 |       0 |   32.9 |
+| update        | WRITE       | 144.8 |        0 |       0 |   14.6 |
+| getMore       | CURSOR      |  85.3 |        0 |       0 |    8.6 |
+| aggregate     | AGGREGATION |  83.3 |     25.8 |      31 |    8.4 |
+| findAndModify | WRITE       |  14.9 |        0 |       0 |    1.5 |
+| serverStatus  | MONITOR     |     1 |        0 |       0 |    0.1 |
++---------------+-------------+-------+----------+---------+--------+
+7 rows in set
+
+> mt.cmdstats({groupBy: 'category'})
+-- db.serverStatus().metrics.commands; sampled twice 1 s apart, /s values are per second
++-------------+----------+-------+----------+---------+--------+-------------------------------+
+| category    | commands | ops/s | failed/s | failed% | share% | top                           |
++-------------+----------+-------+----------+---------+--------+-------------------------------+
+| WRITE       |        3 | 622.7 |        0 |       0 |     49 | insert, update, findAndModify |
+| READ        |        1 |   430 |        0 |       0 |   33.8 | find                          |
+| AGGREGATION |        1 | 109.2 |     33.8 |      31 |    8.6 | aggregate                     |
+| CURSOR      |        1 | 109.2 |        0 |       0 |    8.6 | getMore                       |
+| MONITOR     |        1 |     1 |        0 |       0 |    0.1 | serverStatus                  |
++-------------+----------+-------+----------+---------+--------+-------------------------------+
+5 rows in set
+```
+
+- Runs `serverStatus` only; reads no profiler, oplog or user collections. On a mongos it shows the commands the mongos itself received. The `serverStatus` row includes the two calls `mt.cmdstats()` makes itself.
+- Not the same as the `ops/s` in `mt.status()` (`opcounters`): `opcounters.command` is not the sum of these commands, and `query`, `insert`, `getmore` and so on are counted apart, so the two will not add up; no need to reconcile them.
+- A category only says what a command does, not which application sent it, nor exactly whether it reads or writes (an `aggregate` with `$out` writes, for instance). `hello` / `isMaster` are the heartbeats of drivers and replica set members (and the handshake on a new connection), so they are `HEARTBEAT`.
+- Commands it does not know go to `OTHER` and are never dropped: commands added in later versions, and `<UNKNOWN>` (command names that do not exist; a count only, no `failed`).
+- `failed` counts commands that returned an error. A duplicate key in a write is a `writeErrors` entry while the command itself succeeds, so it is not `failed`. Versions differ in what they count: on 3.6 an `aggregate` that errors while running is not counted as failed; on 8.0 a `find` with a wrongly typed argument adds to neither `total` nor `failed`.
+- 3.6 and 4.4 list only the commands used since startup, 5.0+ list them all (hundreds); by default only the ones that ran in between are shown.
+- When the two samples came from different nodes or the server restarted in between, the cumulative values from the second sample are shown, with the reason at the top; commands whose counters went down are left out and listed at the end.
 
 ### mt.explain(): query plans
 

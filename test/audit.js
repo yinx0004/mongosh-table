@@ -32,6 +32,8 @@ var calls = [
   ['mt.status()', function () { mt.status({ interval: 1 }); }],
   ['mt.engine()', function () { mt.engine({ interval: 1 }); }],
   ['mt.qstats()', function () { mt.qstats({ interval: 1 }); }],
+  ['mt.cmdstats()', function () { mt.cmdstats({ interval: 1 }); }],
+  ["mt.cmdstats({groupBy: 'category'})", function () { mt.cmdstats({ groupBy: 'category', interval: 0 }); }],
   ['mt.top()', function () { mt.top({ interval: 1 }); }],
   ['mt.latency()', function () { mt.latency({ interval: 1 }); }],
   ["mt.latency('mtaudit')", function () { mt.latency('mtaudit', { interval: 0 }); }],
