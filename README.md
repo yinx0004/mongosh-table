@@ -362,6 +362,7 @@ mt.config({tz: '+08:00', limit: 100})        // 修改，只影响本会话
 | mt.users('db')               | SELECT * FROM mysql.user                 | 用户和自定义角色：每个用户的库、角色、登录方式，自定义角色的权限和被几个用户直接用到；提示没开认证、权限过大、只能用 SHA-1、没有角色的用户；可传 'db'                |
 | mt.locks({all})              | sys.innodb_lock_waits                    | 谁在等锁、锁被谁占着；all 显示所有被占用的锁                                                                                                                         |
 | mt.conflicts('ns', {quick})  | SHOW STATUS LIKE 'Innodb_row_lock%'      | 写冲突：整台每秒多少次、执行中冲突过的操作、最近有冲突的操作按集合和写法分组；quick 只看前两项                                                                       |
+| mt.hot('ns', {interval})     | performance_schema.data_lock_waits       | 热点：各集合每秒写入多少，这一刻同时在改同一个文档、用同一种写法的写操作                                                                                             |
 | mt.txns({secs, sort})        | INFORMATION_SCHEMA.INNODB_TRX            | 未提交的事务：开了多久、空闲多久、多久后自动中止；secs 最短秒数，sort: 'desc' / 'asc'                                                                                |
 | mt.top({interval, ns})       | sys.schema_table_statistics              | 各集合读写耗时，忙的在前；interval 采样秒数，0 = 启动以来累计；ns 库或集合                                                                                           |
 | mt.latency('db', {interval}) | sys.statement_analysis                   | 读 / 写 / 命令的平均延迟（毫秒），整台和各集合；interval 采样秒数，0 = 启动以来；quick 只看整台；默认所有用户库                                                      |
@@ -468,10 +469,10 @@ mt.ps() — 正在执行的操作    MySQL: SHOW PROCESSLIST
   - 打开的文件和连接快到上限（`maxOpenFiles`）的 80% 时也会停，这一条不能关。多久看一次按离 80% 还剩多少定：一个集合最多打开 65 个文件（集合本身和最多 64 个索引），余量不到 65 个就停，所以 MongoTab 自己不会把它推过 80%（别的连接、别的操作同时打开文件时仍可能越过），余量大时很少看。拿不到上限或打开文件数时（不是 Linux、连的是 mongos），表下会写明这层保护不可用。原因是：`$collStats` 会让 WiredTiger 打开平时关着的集合和索引文件，实测 3000 个集合时，`mt.cache()` 让 mongod 打开的文件从 48 个涨到 9051 个，集合再多可能超过上限（Too many open files）。
   - 查运行中的操作（`mt.ps()`、`mt.conns()`、`mt.locks()`、`mt.txns()`、`mt.builds()` 等）用 `$currentOp` 聚合分批取：`currentOp` 命令的结果装在一个文档里，连接、会话很多时超过 16MB 就失败。`mt.ps()` 的过滤、排序和条数在服务端做，连接风暴时也只传回要显示的几十条（默认 20 条）。
   - `mt.desc()` 在视图和时序集合上不做会全表扫描的 `$sample`，见 [mt.desc()](#mtdesc集合的字段结构)。
-- **采样两次的命令**（`mt.status()`、`mt.engine()`、`mt.qstats()`、`mt.cmdstats()`、`mt.top()`、`mt.latency()`、`mt.flow()`）：两次之间连到了别的节点（切主后 shell 重连到新的主节点），或者 mongod 重启过（`uptime` 比第一次的加上中间过的时间少），计数器不能相减，这时改用第二次取到的启动以来累计值，开头写明原因，不会算出负数或者离谱的速率。逐集合的计数变小了（集合删掉重建过）时，这些集合不列出，表下写明。老的 mongo shell 在 mongod 重启后不会自动重连，这时直接报网络错误。
+- **采样两次的命令**（`mt.status()`、`mt.engine()`、`mt.qstats()`、`mt.cmdstats()`、`mt.top()`、`mt.hot()`、`mt.latency()`、`mt.flow()`）：两次之间连到了别的节点（切主后 shell 重连到新的主节点），或者 mongod 重启过（`uptime` 比第一次的加上中间过的时间少），计数器不能相减，这时改用第二次取到的启动以来累计值，开头写明原因，不会算出负数或者离谱的速率。逐集合的计数变小了（集合删掉重建过）时，这些集合不列出，表下写明。老的 mongo shell 在 mongod 重启后不会自动重连，这时直接报网络错误。
 - **大小分逻辑和磁盘**：列名里带 `logical` 的是未压缩的数据量（BSON 大小），带 `disk` 的是磁盘上实际占的（WiredTiger 压缩后），带 `cached` 的是在内存缓存里占的（解压后）。同一份数据三者可以差好几倍。
 - **权限**：需要监控类权限，如 `clusterMonitor` 角色。权限不够、在单机上执行 `mt.repl()` / `mt.oplog()`、在 mongos 上执行 `mt.slow()` / `mt.top()` / `mt.locks()` / `mt.cache()` 时，只打印一行说明，不抛异常。
-- **版本**：老的 mongo shell 和 mongosh 都能用，CI 里在副本集上逐个版本测过。经 mongos 测过的有 `mt.shards()`、`mt.balancer()`、`mt.pool()`（包括有分片连不上时），以及 `mt.status()`、`mt.vars()`、`mt.mem()`、`mt.cursors()`、`mt.cmdstats()`（能用）和 `mt.check()`、`mt.engine()`、`mt.qstats()`、`mt.profile()`、`mt.rsconf()`、`mt.elections()`（打印一行说明）；其余命令经 mongos 还没测过。
+- **版本**：老的 mongo shell 和 mongosh 都能用，CI 里在副本集上逐个版本测过。经 mongos 测过的有 `mt.shards()`、`mt.balancer()`、`mt.pool()`（包括有分片连不上时），以及 `mt.status()`、`mt.vars()`、`mt.mem()`、`mt.cursors()`、`mt.cmdstats()`、`mt.hot()`（能用）和 `mt.check()`、`mt.engine()`、`mt.qstats()`、`mt.profile()`、`mt.rsconf()`、`mt.elections()`（打印一行说明）；其余命令经 mongos 还没测过。
 
 ### mt.check()：一键体检
 
@@ -1610,6 +1611,62 @@ transactionTooLargeForCacheErrors/s: 0
 - **失败单独计**：`failed` 只算有冲突、最后也失败了的；超时等失败不一定是冲突造成的，看 `errors`。
 - 上面的例子里 `shop.inventory` 占了 98% 的冲突，几乎都在 `SKU-1001` 一条文档上：多个请求在扣同一个库存，是典型的热点文档。常见的办法是把热点拆开（分桶、分多条计数）或在应用里排队。
 - 只能连 mongod。
+
+### mt.hot()：热点
+
+哪些集合写得最多，这一刻有没有几个写操作挤在同一个文档、同一种写法上。相当于 MySQL 那边看热点行的锁等待（`performance_schema.data_lock_waits`）。
+
+```js
+mt.hot()                   // 各集合每秒写入多少（间隔 1 秒采样两次），这一刻同时在改同一个文档、用同一种写法的写操作
+mt.hot('shop.orders')      // 只看某个库或集合
+mt.hot({interval: 0})      // 写入次数用启动以来的累计值，不等
+```
+
+分三段：
+
+| 段 | 数据来源 | 说明 |
+|---|---|---|
+| 各集合的写入 | `top`，间隔 `interval` 秒采样两次（同 `mt.top()`） | `inserts` / `updates` / `deletes`（按操作算，不是文档数），`writeMs`（拿着写锁的时间，操作结束时才记），写得多的在前 |
+| 同时在改同一个文档的写操作 | `$currentOp` 里正在执行的 update、delete、findAndModify | 条件里明确给了 `_id` 的，按集合 + `_id` 分组，两个以上才列：`ops`、`shapes`（几种写法）、`maxSecs`、`waitingForLock`、`writeConflicts`（4.2 起）、`apps` |
+| 同一种写法的并发写操作 | 同上 | 按集合 + 操作 + 条件的形状分组，两个以上才列；`distinctIds` 是其中明确给了几个不同的 `_id`（按别的字段改的是 0） |
+
+下面这个实例上，有个没提交的事务（promo-job）改了 `SKU-1001` 和 `SKU-2002` 两条库存，stock-service 扣库存的 update 和 admin-tool 改价格的 findAndModify 都卡在后面不停地冲突：
+
+```
+> mt.hot()
+-- db.adminCommand({top: 1})，间隔 1 秒采样两次，带 /s 的是每秒的量; db.getSiblingDB('admin').aggregate([{$currentOp: {allUsers: true}}, {$match: {active: true}}])
+── 各集合的写入（top） ──
++-------------+-----------+-----------+-----------+-----------+
+| ns          | inserts/s | updates/s | deletes/s | writeMs/s |
++-------------+-----------+-----------+-----------+-----------+
+| shop.orders |       278 |        92 |         6 |      60.3 |
++-------------+-----------+-----------+-----------+-----------+
+1 row in set
+
+── 这一刻同时在改同一个文档的写操作 ──
++----------------+----------+-----+--------+---------+----------------+----------------+---------------------------+
+| ns             | _id      | ops | shapes | maxSecs | waitingForLock | writeConflicts | apps                      |
++----------------+----------+-----+--------+---------+----------------+----------------+---------------------------+
+| shop.inventory | SKU-1001 |   4 |      2 |      14 |              0 |           2275 | admin-tool, stock-service |
++----------------+----------+-----+--------+---------+----------------+----------------+---------------------------+
+1 row in set
+
+── 这一刻同一种写法的并发写操作 ──
++----------------+--------+---------------------------+-----+-------------+---------+----------------+----------------+---------------+
+| ns             | op     | shape                     | ops | distinctIds | maxSecs | waitingForLock | writeConflicts | apps          |
++----------------+--------+---------------------------+-----+-------------+---------+----------------+----------------+---------------+
+| shop.inventory | update | {_id: ?, stock: {$gt: ?}} |   4 |           2 |      14 |              0 |           2598 | stock-service |
++----------------+--------+---------------------------+-----+-------------+---------+----------------+----------------+---------------+
+1 row in set
+```
+
+`shop.orders` 写得最多，但没有挤在一起的写操作；卡住的都在 `shop.inventory`：4 个写操作同时在改 `SKU-1001`，执行了 14 秒、冲突了两千多次。事务本身是空闲的，不在执行中的操作里，用 `mt.txns()` 能看到它开了多久。
+
+- **只读**：只执行 `top` 和 `$currentOp`，不读 profiler、oplog 和业务集合。
+- **只看这一刻**：写入都很快时很难碰上，可以多跑几次；都没有时最后一行会提示。记录下来的写冲突用 `mt.conflicts()` 看。
+- **怎么算同一个文档**：只有条件里明确给了 `_id` 的等值（`_id: v`、`_id: {$eq: v}`、`$and` 里的）才算；按别的字段改的只进“同一种写法”。写法不同、改的是同一个文档的归到一组（`shapes` 大于 1）。插入没有条件，不分组。命令太长被截断的写操作看不出改的是哪个文档，在最后写明有几个。
+- **经 mongos**：没有 `top`，只看执行中的写入（各分片上的），分组时带上分片（不同分片上的同一个 `_id` 不算同一个文档）；各集合的写入要连各分片的主节点看。
+- 两次采样之间连到了别的节点或者重启过时，写入次数改用第二次的累计值，开头写明；集合删掉重建过的不列出。
 
 ### mt.txns()：未提交的事务
 

@@ -360,6 +360,7 @@ mt.config({tz: '+08:00', limit: 100})        // change them for this session
 | mt.users('db')               | SELECT * FROM mysql.user                 | Users and custom roles: each user's database, roles and login mechanisms, each custom role's privileges and how many users have it directly; notes authentication being off, overly powerful users, SHA-1 only and users without roles; optional 'db' |
 | mt.locks({all})              | sys.innodb_lock_waits                    | Who is waiting for a lock and who holds it; all = every lock that is held                                                                                                                                                                             |
 | mt.conflicts('ns', {quick})  | SHOW STATUS LIKE 'Innodb_row_lock%'      | Write conflicts: per second for the server, running operations that hit them, recent ones grouped by collection and query shape; quick = the first two only                                                                                           |
+| mt.hot('ns', {interval})     | performance_schema.data_lock_waits       | Hot spots: writes per second per collection, and write operations changing the same document or using the same query shape right now                                                                                                                  |
 | mt.txns({secs, sort})        | INFORMATION_SCHEMA.INNODB_TRX            | Open transactions: how long open, how long idle, when they get aborted; secs = minimum seconds, sort: 'desc' / 'asc'                                                                                                                                  |
 | mt.top({interval, ns})       | sys.schema_table_statistics              | Read/write time per collection, busiest first; interval = seconds to sample, 0 = totals since startup; ns = db or collection                                                                                                                          |
 | mt.latency('db', {interval}) | sys.statement_analysis                   | Average latency (ms) of reads / writes / commands, server-wide and per collection; interval = seconds to sample, 0 = since startup; quick = server-wide only; all user databases by default                                                           |
@@ -466,10 +467,10 @@ All of them:
   - They also stop when open files plus connections get close to 80% of the limit (`maxOpenFiles`), which cannot be turned off. How often they look depends on how much room is left below 80%: a collection opens at most 65 files (itself and up to 64 indexes), and they stop once less than 65 is left, so MongoTab itself does not push it past 80% (other connections and operations opening files at the same time still can), and with plenty of room they rarely look. When the limit or the open file count is not available (not Linux, or a mongos), a note under the table says the guard is off. The reason: `$collStats` makes WiredTiger open collection and index files that are normally closed. Measured with 3000 collections, `mt.cache()` took mongod from 48 to 9051 open files; with many more collections that can exceed the limit (Too many open files).
   - Commands that list running operations (`mt.ps()`, `mt.conns()`, `mt.locks()`, `mt.txns()`, `mt.builds()`...) use the `$currentOp` aggregation, which returns batches: the `currentOp` command puts everything in one document and fails past 16 MB when there are many connections or sessions. `mt.ps()` filters, sorts and limits on the server, so even in a connection storm only the rows it shows come back (20 by default).
   - `mt.desc()` does not run a `$sample` that would scan a whole view or time series collection; see [mt.desc()](#mtdesc-field-structure-of-a-collection).
-- **Commands that sample twice** (`mt.status()`, `mt.engine()`, `mt.qstats()`, `mt.cmdstats()`, `mt.top()`, `mt.latency()`, `mt.flow()`): when the two samples came from different nodes (the shell reconnected to a new primary after a failover) or mongod restarted in between (`uptime` is less than the first one plus the time in between), the counters cannot be subtracted, so the cumulative values since startup from the second sample are shown instead, with the reason at the top; no negative or absurd rates. When a collection's counters went down (dropped and recreated), it is left out and named under the table. The legacy mongo shell does not reconnect after a mongod restart, so there it fails with a network error.
+- **Commands that sample twice** (`mt.status()`, `mt.engine()`, `mt.qstats()`, `mt.cmdstats()`, `mt.top()`, `mt.hot()`, `mt.latency()`, `mt.flow()`): when the two samples came from different nodes (the shell reconnected to a new primary after a failover) or mongod restarted in between (`uptime` is less than the first one plus the time in between), the counters cannot be subtracted, so the cumulative values since startup from the second sample are shown instead, with the reason at the top; no negative or absurd rates. When a collection's counters went down (dropped and recreated), it is left out and named under the table. The legacy mongo shell does not reconnect after a mongod restart, so there it fails with a network error.
 - **Tell logical from disk sizes**: columns with `logical` in the name are the uncompressed data size (BSON), `disk` is what it actually takes on disk (compressed by WiredTiger), and `cached` is what it takes in the in-memory cache (uncompressed). The three can differ several times over for the same data.
 - **Need monitoring privileges**, such as the `clusterMonitor` role. Without them, or when `mt.repl()` / `mt.oplog()` runs on a standalone server, or `mt.slow()` / `mt.top()` / `mt.locks()` / `mt.cache()` on a mongos, they print a one-line explanation instead of throwing.
-- **Work in both the legacy mongo shell and mongosh**, tested in CI on a replica set for every version. Through a mongos, CI tests `mt.shards()`, `mt.balancer()` and `mt.pool()` (including a shard that cannot be reached), plus `mt.status()`, `mt.vars()`, `mt.mem()`, `mt.cursors()` and `mt.cmdstats()` (they work) and `mt.check()`, `mt.engine()`, `mt.qstats()`, `mt.profile()`, `mt.rsconf()`, `mt.elections()` (they print a one-line explanation); the other commands are not tested through a mongos yet.
+- **Work in both the legacy mongo shell and mongosh**, tested in CI on a replica set for every version. Through a mongos, CI tests `mt.shards()`, `mt.balancer()` and `mt.pool()` (including a shard that cannot be reached), plus `mt.status()`, `mt.vars()`, `mt.mem()`, `mt.cursors()`, `mt.cmdstats()` and `mt.hot()` (they work) and `mt.check()`, `mt.engine()`, `mt.qstats()`, `mt.profile()`, `mt.rsconf()`, `mt.elections()` (they print a one-line explanation); the other commands are not tested through a mongos yet.
 
 ### mt.check(): health check
 
@@ -1602,6 +1603,62 @@ Note: profiler level 1 and the slow log record slow operations only (also subjec
 - **Failures apart**: `failed` counts only operations that had conflicts and then failed; a timeout or other failure is not necessarily caused by the conflicts, see `errors`.
 - In the example `shop.inventory` has 98% of the conflicts, nearly all on one document, `SKU-1001`: many requests decrementing the same stock, a typical hot document. Common fixes are spreading it (buckets, several counter documents) or queueing in the application.
 - Must run on a mongod.
+
+### mt.hot(): hot spots
+
+Which collections take the most writes, and whether several write operations are piled up on the same document or the same query shape right now. The MySQL counterpart is looking at lock waits on hot rows (`performance_schema.data_lock_waits`).
+
+```js
+mt.hot()                   // writes per second per collection (sampled twice 1 s apart), and write operations on the same document or with the same shape right now
+mt.hot('shop.orders')      // one database or collection
+mt.hot({interval: 0})      // write counts since startup, no waiting
+```
+
+Three parts:
+
+| Part | Source | Meaning |
+|---|---|---|
+| Writes per collection | `top`, sampled twice `interval` seconds apart (like `mt.top()`) | `inserts` / `updates` / `deletes` (operations, not documents), `writeMs` (time holding the write lock, recorded when an operation ends); most writes first |
+| Write operations changing the same document | updates, deletes and findAndModify running in `$currentOp` | those whose filter names the `_id`, grouped by collection and `_id`, two or more: `ops`, `shapes` (how many shapes), `maxSecs`, `waitingForLock`, `writeConflicts` (4.2+), `apps` |
+| Write operations with the same query shape | same | grouped by collection, operation and the filter's shape, two or more; `distinctIds` is how many different `_id` values they name (0 for writes by other fields) |
+
+Here an open transaction (promo-job) has changed the stock of `SKU-1001` and `SKU-2002`, and the stock-service updates and an admin-tool findAndModify are stuck behind it, conflicting over and over:
+
+```
+> mt.hot()
+-- db.adminCommand({top: 1}); sampled twice 1 s apart, /s values are per second; db.getSiblingDB('admin').aggregate([{$currentOp: {allUsers: true}}, {$match: {active: true}}])
+── writes per collection (top) ──
++-------------+-----------+-----------+-----------+-----------+
+| ns          | inserts/s | updates/s | deletes/s | writeMs/s |
++-------------+-----------+-----------+-----------+-----------+
+| shop.orders |       334 |       111 |         7 |      55.1 |
++-------------+-----------+-----------+-----------+-----------+
+1 row in set
+
+── write operations changing the same document right now ──
++----------------+----------+-----+--------+---------+----------------+----------------+---------------------------+
+| ns             | _id      | ops | shapes | maxSecs | waitingForLock | writeConflicts | apps                      |
++----------------+----------+-----+--------+---------+----------------+----------------+---------------------------+
+| shop.inventory | SKU-1001 |   4 |      2 |      15 |              0 |           2345 | admin-tool, stock-service |
++----------------+----------+-----+--------+---------+----------------+----------------+---------------------------+
+1 row in set
+
+── write operations with the same query shape right now ──
++----------------+--------+---------------------------+-----+-------------+---------+----------------+----------------+---------------+
+| ns             | op     | shape                     | ops | distinctIds | maxSecs | waitingForLock | writeConflicts | apps          |
++----------------+--------+---------------------------+-----+-------------+---------+----------------+----------------+---------------+
+| shop.inventory | update | {_id: ?, stock: {$gt: ?}} |   4 |           2 |      15 |              0 |           2678 | stock-service |
++----------------+--------+---------------------------+-----+-------------+---------+----------------+----------------+---------------+
+1 row in set
+```
+
+`shop.orders` takes the most writes, but nothing piles up there; the stuck writes are all in `shop.inventory`: 4 write operations are changing `SKU-1001` at once, running for 15 seconds with over two thousand conflicts. The transaction itself is idle, so it is not among the running operations; `mt.txns()` shows how long it has been open.
+
+- **Read-only**: runs `top` and `$currentOp` only; reads no profiler, oplog or user collections.
+- **A snapshot of this moment**: fast writes are hard to catch, so run it a few times; when nothing is found, the last line says so. Recorded write conflicts are in `mt.conflicts()`.
+- **What counts as the same document**: only a filter that names the `_id` (`_id: v`, `_id: {$eq: v}`, or inside `$and`); writes by other fields go to the same-shape table only. Writes with different shapes on the same document form one group (`shapes` above 1). Inserts have no filter and are not grouped. Writes whose command was truncated have no known target and are counted at the end.
+- **Through mongos**: there is no `top`, so only the running writes (on the shards) are shown, grouped per shard (the same `_id` on different shards is not the same document); for writes per collection, connect to each shard's primary.
+- When the two samples came from different nodes or the server restarted in between, the write counts are the cumulative values from the second sample, with the reason at the top; collections dropped and recreated are left out.
 
 ### mt.txns(): open transactions
 

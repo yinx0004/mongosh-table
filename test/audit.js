@@ -27,6 +27,8 @@ var calls = [
   ['mt.conflicts()', function () { mt.conflicts({ interval: 1 }); }],
   ['mt.conflicts({quick: true})', function () { mt.conflicts({ quick: true }); }],
   ['mt.conflicts({source: log})', function () { mt.conflicts('mtaudit', { source: 'log', interval: 0 }); }],
+  ['mt.hot()', function () { mt.hot({ interval: 1 }); }],
+  ["mt.hot('mtaudit')", function () { mt.hot('mtaudit', { interval: 0 }); }],
   ['mt.conns()', function () { mt.conns(); }],
   ['mt.builds()', function () { mt.builds(); }],
   ['mt.status()', function () { mt.status({ interval: 1 }); }],
