@@ -94,6 +94,11 @@ run('mongos: mt.cmdstats', function () {
   var g = capOut(function () { mt.cmdstats({ groupBy: 'category', showCmd: false }); });
   print(/\| category +\| commands +\| ops\/s /.test(g) && /\| MONITOR /.test(g) ? 'sampled group' : g);
 }, ['find on mongos', 'sampled group']);
+// mt.hot 经 mongos：没有 top，只看执行中的写入
+run('mongos: mt.hot', function () { mt.hot({ interval: 0 }); }, [
+  "-- db.getSiblingDB('admin').aggregate([{$currentOp: {allUsers: true}}, {$match: {active: true}}])",
+  '注意：各集合的写入速率要连 mongod 看（mongos 上没有 top 命令），这里只看执行中的写入', '── 这一刻同时在改同一个文档的写操作 ──'
+]);
 run('mongos: mt.vars', function () { mt.vars('ttlMonitor'); }, ['-- db.adminCommand({getParameter: ']);
 run('mongos: mt.users', function () { mt.users(); }, ['-- db.adminCommand({usersInfo: {forAllDBs: true}})', 'authorization: disabled', '── 用户 ──', '注意：没开认证']);
 // mongos 上没有 WiredTiger 缓存：没有 cacheMax 和缓存那一行，tcmalloc 的几行照常

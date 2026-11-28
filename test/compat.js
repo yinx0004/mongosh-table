@@ -86,7 +86,7 @@ run('mt.cmds', function () { mt.cmds(); }, ['── 运行状态 ──', '─�
   '| mt.ps({secs, ns, all, sort}) | SHOW PROCESSLIST ', 'mt.config({showCmd: false})', "mt.help('ps') 看某个命令的详细用法"]);
 // 每个命令都有中英文的详细帮助
 var ALL_CMDS = ['host', 'latency', 'desc', 'planCache', 'check', 'ps', 'slow', 'top', 'locks', 'txns', 'repl', 'dbs', 'colls', 'frag', 'idx', 'unusedIdx', 'dupIdx', 'builds',
-  'explain', 'explainLog', 'logQuery', 'conns', 'oplog', 'status', 'cache', 'ttl', 'log', 'vars', 'engine', 'qstats', 'rsconf', 'profile', 'shards', 'balancer', 'pool', 'users', 'mem', 'cursors', 'flow', 'initialSync', 'concern', 'elections', 'conflicts', 'cmdstats'];
+  'explain', 'explainLog', 'logQuery', 'conns', 'oplog', 'status', 'cache', 'ttl', 'log', 'vars', 'engine', 'qstats', 'rsconf', 'profile', 'shards', 'balancer', 'pool', 'users', 'mem', 'cursors', 'flow', 'initialSync', 'concern', 'elections', 'conflicts', 'cmdstats', 'hot'];
 run('mt.help each command', function () {
   var bad = [];
   ['zh', 'en'].forEach(function (lang) {
@@ -99,7 +99,7 @@ run('mt.help each command', function () {
   });
   mt.config({ lang: 'zh' });
   print(bad.length ? 'bad: ' + bad.join(' ') : 'all ' + ALL_CMDS.length + ' ok');
-}, ['all 44 ok']);
+}, ['all 45 ok']);
 run('mt.help one', function () { mt.help('mt.slow()'); mt.cmds('ps'); }, ['mt.slow() — 慢查询（profiler）    MySQL: mysql.slow_log', '用法：', '选项：', '输出：', '说明：', '另见：mt.explainLog()',
   'mt.ps() — 正在执行的操作', 'opid          操作 ID']);
 run('mt.help unknown', function () { mt.help('nope'); }, ["没有叫 nope 的命令。可以看：'host'、'mem'、'vars'"]);
@@ -618,6 +618,38 @@ run('mt.cmdstats injected', function () {
   var errs = [{ sort: 'x' }, { category: 'nope' }, { groupBy: 'ns' }, { _samples: [{ metrics: {} }] }].map(cs);   // 出错时打印一行 mongotab: ...
   print(/sort 可以是/.test(errs[0]) && /没有类别 NOPE/.test(errs[1]) && /groupBy 只能是 'category'/.test(errs[2]) && /没有 metrics\.commands/.test(errs[3]) ? 'errors' : errs.join(' / '));
 }, ['rate', 'unknown kept', 'idle and down left out', 'down note', 'ops order', 'failed% order', 'all', 'group', 'none', 'command filter', 'restart totals', 'errors']);
+// mt.hot：各集合的写入（top，新库，次数是确定的）；同时在改同一个文档的写操作单线程造不出来，用 _ops 直接给 $currentOp 的结果
+run('mt.hot totals', function () {
+  var hd = db.getSiblingDB('mthot'); hd.dropDatabase();
+  for (var i = 0; i < 3; i++) hd.c.insertOne({ _id: i, n: 0 });
+  hd.c.updateOne({ _id: 0 }, { $inc: { n: 1 } }); hd.c.updateOne({ _id: 1 }, { $inc: { n: 1 } }); hd.c.deleteOne({ _id: 2 });
+  var out = capOut(function () { mt.hot('mthot', { interval: 0 }); });
+  print(out.indexOf("-- db.adminCommand({top: 1})，启动以来累计; db.getSiblingDB('admin').aggregate([{$currentOp: {allUsers: true}}, {$match: {active: true}}])") === 0 ? 'cmd line' : out);
+  print(/── 各集合的写入（top） ──\n\+.*\n\| ns +\| inserts \| updates \| deletes \| writeMs \|/.test(out) && /\| mthot\.c +\| +3 \| +2 \| +1 \| +[\d.]+ \|/.test(out) ? 'top counts' : out);
+  print(out.indexOf('── 这一刻同时在改同一个文档的写操作 ──\n没有两个以上的写操作在改同一个文档') >= 0 && out.indexOf('── 这一刻同一种写法的并发写操作 ──\n没有两个以上的写操作用同一种写法') >= 0 &&
+    out.indexOf('注意：只看这一刻正在执行的写操作') >= 0 ? 'none now' : out);
+  var s1 = capOut(function () { mt.hot('mthot', { showCmd: false }); });
+  print(/── 各集合的写入（top） ──\n采样期间没有写入/.test(s1) ? 'sampled none' : s1);
+  hd.dropDatabase();
+}, ['cmd line', 'top counts', 'none now', 'sampled none']);
+run('mt.hot injected', function () {
+  var up = function (id, secs, wc, app, wait) { var x = { op: 'update', ns: 'hotx.c', command: { q: { _id: id }, u: { $inc: { n: 1 } }, multi: false, upsert: false }, secs_running: NumberLong(String(secs)), waitingForLock: !!wait }; if (wc != null) x.writeConflicts = NumberLong(String(wc)); if (app) x.appName = app; return x; };
+  var ops = [up(1, 5, 10, 'a1'), up(1, 3, 20, 'a1', true), up(2, 1, null, null),
+    { op: 'command', ns: 'hotx.$cmd', command: { findAndModify: 'c', query: { _id: 1, s: 'a' }, update: { $set: { s: 'x' } }, $db: 'hotx' }, secs_running: 1, appName: 'a2' },   // 3.6 的 ns 是 库.$cmd
+    { op: 'remove', ns: 'hotx.c', command: { q: { s: 'x' }, limit: 0 }, secs_running: 2 }, { op: 'remove', ns: 'hotx.c', command: { q: { s: 'y' }, limit: 0 }, secs_running: 4 },
+    { op: 'insert', ns: 'hotx.c', command: { insert: 'c', documents: [{ a: 1 }] } }, { op: 'insert', ns: 'hotx.c', command: { insert: 'c', documents: [{ a: 2 }] } },
+    { op: 'query', ns: 'hotx.c', command: { find: 'c', filter: { _id: 1 } } }, { op: 'query', ns: 'hotx.c', command: { find: 'c', filter: { _id: 1 } } },
+    { op: 'update', ns: 'hotx.c', command: { $truncated: '{ q: { _id: 1 } ...' } }, Object.assign(up(1, 9, 0, 'z'), { ns: 'hoty.c' })];   // 别的库，ns 过滤掉
+  var out = capOut(function () { mt.hot('hotx', { interval: 0, showCmd: false, _ops: ops }); });
+  print(/\| ns +\| _id \| ops \| shapes \| maxSecs \| waitingForLock \| writeConflicts \| apps +\|/.test(out) && /\| hotx\.c \| 1 +\| +3 \| +2 \| +5 \| +1 \| +30 \| a1, a2 \|/.test(out) ? 'same doc' : out);
+  print(/\| hotx\.c \| update \| \{_id: \?\} \| +3 \| +2 \| +5 \| +1 \| +30 \| a1 +\|/.test(out) && /\| hotx\.c \| delete \| \{s: \?\} +\| +2 \| +0 \| +4 \| +0 \| +\| +\|/.test(out) ? 'same shape' : out);
+  print(!/insert|query|hoty|\| shard /.test(out.replace(/── .* ──/g, '')) ? 'reads, inserts, other db left out' : out);
+  print(out.indexOf('注意：1 个写操作的命令太长被截断了，看不出改的是哪个文档，没有算进来') >= 0 && out.indexOf('注意：只看这一刻') < 0 ? 'truncated note' : out);
+  // 经 mongos：键带上分片，不同分片上的同一个 _id 不算同一个文档
+  var sh = [Object.assign(up(7, 2, 1), { shard: 'sh1' }), Object.assign(up(7, 1, 1), { shard: 'sh1' }), Object.assign(up(7, 1, 1), { shard: 'sh2' })];
+  var so = capOut(function () { mt.hot('hotx', { interval: 0, showCmd: false, _ops: sh }); });
+  print(/\| shard \| ns +\| _id \| ops \|/.test(so) && /\| sh1 +\| hotx\.c \| 7 +\| +2 \|/.test(so) && !/\| sh2 /.test(so) ? 'per shard' : so);
+}, ['same doc', 'same shape', 'reads, inserts, other db left out', 'truncated note', 'per shard']);
 // mt.rsconf：测试用的单节点副本集，一个成员、一票：没有可选的列，也没有提示
 run('mt.rsconf', function () { mt.rsconf(); }, [
   '-- rs.conf(); rs.status(); db.adminCommand({getDefaultRWConcern: 1})', 'set: rs0', 'version: ', 'protocolVersion: 1', 'chainingAllowed: true',
