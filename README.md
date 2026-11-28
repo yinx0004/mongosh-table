@@ -375,6 +375,7 @@ mt.config({tz: '+08:00', limit: 100})        // 修改，只影响本会话
 | mt.slow({ms, ns, sort}) | mysql.slow_log                    | 慢查询（system.profile）；默认当前库，可传 'db'；ms 最短毫秒数，ns 集合，sort: 'desc' 新的在前（默认）/ 'asc' / 'ms' 最慢的在前                      |
 | mt.profile('db')        | SHOW VARIABLES LIKE 'slow_query%' | profiler 设置：每个库的级别、过滤条件，system.profile 存了多少、最早一条是什么时候；slowms、sampleRate 是整个实例共用的；默认所有库，可传 'db'       |
 | mt.qstats({interval})   | SHOW STATUS LIKE 'Handler%'       | 查询效率：扫描的键和文档、返回的文档、每返回 1 条扫了几条、全表扫描、内存排序、写冲突、计划缓存命中；interval 采样秒数，0 = 启动以来累计             |
+| mt.cmdstats({groupBy})  | SHOW STATUS LIKE 'Com_%'          | 各种命令每秒执行多少次、失败多少、占多少；groupBy: 'category' 按类别汇总                                                                             |
 | mt.log({n, grep, sev})  | performance_schema.error_log      | 最近的日志（getLog）；n 行数，grep 关键字或正则，sev: 'W' 只看警告及以上，startup 启动警告                                                           |
 | mt.explain(cursor)      | EXPLAIN [ANALYZE]                 | 执行计划排成表：每个阶段的索引、扫描和返回行数、耗时，标出全表扫描、内存排序；默认只看计划、不执行，analyze: true 执行一遍看扫描数和耗时             |
 | mt.explainLog(n | line) | EXPLAIN on a slow log query       | 对慢日志里的查询做 explain：先列出日志里记下的实际执行情况，再看现在的计划，计划变了会提示；n 是 mt.slow() / mt.log() 的行号，也可以传整行日志、命令 |
@@ -467,10 +468,10 @@ mt.ps() — 正在执行的操作    MySQL: SHOW PROCESSLIST
   - 打开的文件和连接快到上限（`maxOpenFiles`）的 80% 时也会停，这一条不能关。多久看一次按离 80% 还剩多少定：一个集合最多打开 65 个文件（集合本身和最多 64 个索引），余量不到 65 个就停，所以 MongoTab 自己不会把它推过 80%（别的连接、别的操作同时打开文件时仍可能越过），余量大时很少看。拿不到上限或打开文件数时（不是 Linux、连的是 mongos），表下会写明这层保护不可用。原因是：`$collStats` 会让 WiredTiger 打开平时关着的集合和索引文件，实测 3000 个集合时，`mt.cache()` 让 mongod 打开的文件从 48 个涨到 9051 个，集合再多可能超过上限（Too many open files）。
   - 查运行中的操作（`mt.ps()`、`mt.conns()`、`mt.locks()`、`mt.txns()`、`mt.builds()` 等）用 `$currentOp` 聚合分批取：`currentOp` 命令的结果装在一个文档里，连接、会话很多时超过 16MB 就失败。`mt.ps()` 的过滤、排序和条数在服务端做，连接风暴时也只传回要显示的几十条（默认 20 条）。
   - `mt.desc()` 在视图和时序集合上不做会全表扫描的 `$sample`，见 [mt.desc()](#mtdesc集合的字段结构)。
-- **采样两次的命令**（`mt.status()`、`mt.engine()`、`mt.qstats()`、`mt.top()`、`mt.latency()`、`mt.flow()`）：两次之间连到了别的节点（切主后 shell 重连到新的主节点），或者 mongod 重启过（`uptime` 比第一次的加上中间过的时间少），计数器不能相减，这时改用第二次取到的启动以来累计值，开头写明原因，不会算出负数或者离谱的速率。逐集合的计数变小了（集合删掉重建过）时，这些集合不列出，表下写明。老的 mongo shell 在 mongod 重启后不会自动重连，这时直接报网络错误。
+- **采样两次的命令**（`mt.status()`、`mt.engine()`、`mt.qstats()`、`mt.cmdstats()`、`mt.top()`、`mt.latency()`、`mt.flow()`）：两次之间连到了别的节点（切主后 shell 重连到新的主节点），或者 mongod 重启过（`uptime` 比第一次的加上中间过的时间少），计数器不能相减，这时改用第二次取到的启动以来累计值，开头写明原因，不会算出负数或者离谱的速率。逐集合的计数变小了（集合删掉重建过）时，这些集合不列出，表下写明。老的 mongo shell 在 mongod 重启后不会自动重连，这时直接报网络错误。
 - **大小分逻辑和磁盘**：列名里带 `logical` 的是未压缩的数据量（BSON 大小），带 `disk` 的是磁盘上实际占的（WiredTiger 压缩后），带 `cached` 的是在内存缓存里占的（解压后）。同一份数据三者可以差好几倍。
 - **权限**：需要监控类权限，如 `clusterMonitor` 角色。权限不够、在单机上执行 `mt.repl()` / `mt.oplog()`、在 mongos 上执行 `mt.slow()` / `mt.top()` / `mt.locks()` / `mt.cache()` 时，只打印一行说明，不抛异常。
-- **版本**：老的 mongo shell 和 mongosh 都能用，CI 里在副本集上逐个版本测过。经 mongos 测过的有 `mt.shards()`、`mt.balancer()`、`mt.pool()`（包括有分片连不上时），以及 `mt.status()`、`mt.vars()`、`mt.mem()`、`mt.cursors()`（能用）和 `mt.check()`、`mt.engine()`、`mt.qstats()`、`mt.profile()`、`mt.rsconf()`、`mt.elections()`（打印一行说明）；其余命令经 mongos 还没测过。
+- **版本**：老的 mongo shell 和 mongosh 都能用，CI 里在副本集上逐个版本测过。经 mongos 测过的有 `mt.shards()`、`mt.balancer()`、`mt.pool()`（包括有分片连不上时），以及 `mt.status()`、`mt.vars()`、`mt.mem()`、`mt.cursors()`、`mt.cmdstats()`（能用）和 `mt.check()`、`mt.engine()`、`mt.qstats()`、`mt.profile()`、`mt.rsconf()`、`mt.elections()`（打印一行说明）；其余命令经 mongos 还没测过。
 
 ### mt.check()：一键体检
 
@@ -949,6 +950,71 @@ scans.collScansNonTailable/s: 90.9
 - 采样期间出现这些情况会在最后提示：每返回 1 条文档扫了 100 条以上（并且每秒扫了 1000 条以上），有全表扫描，有排序用到磁盘。`{interval: 0}` 是累计值，不提示。
 - 间隔 1 秒时数字跳动大，看趋势可以用 `{interval: 10}`。
 - 只能连 mongod。
+
+### mt.cmdstats()：命令分布
+
+相当于 MySQL 的 `SHOW GLOBAL STATUS LIKE 'Com_%'`：各种命令每秒执行多少次、失败多少、占全部命令的多少。执行的是 `db.serverStatus()`，读其中的 `metrics.commands`；默认间隔 1 秒采样两次，只列出这期间执行过的命令，每秒次数多的在前。mongod、mongos 都能用。
+
+```js
+mt.cmdstats()                                 // 间隔 1 秒采样两次
+mt.cmdstats({groupBy: 'category'})            // 按类别汇总
+mt.cmdstats({category: 'WRITE'})              // 只看某一类，也可以是数组
+mt.cmdstats({command: ['find', 'getMore']})   // 只看某几个命令，也可以是正则
+mt.cmdstats({sort: 'failed%'})                // 失败比例高的在前；还有 'failed'、'name'
+mt.cmdstats({interval: 0})                    // 只取一次，启动以来的累计值
+mt.cmdstats({all: true})                      // 这期间没执行过的命令也列出
+```
+
+| 列 | 说明 |
+|---|---|
+| `command` / `category` | 命令名、类别 |
+| `ops` / `failed` | 执行次数、其中返回错误的次数；采样时是每秒的量 |
+| `failed%` | `failed` 占 `ops` 的比例 |
+| `rejected` | 被 query settings 拒绝的次数（8.0 起，有才显示） |
+| `share%` | 占全部命令的比例（按 `ops`；`category`、`command` 过滤之前的全部命令） |
+| `commands` / `top` | `groupBy` 时：这一类执行过几种命令，次数最多的 3 种 |
+
+类别：`READ`、`WRITE`、`AGGREGATION`、`CURSOR`、`HEARTBEAT`、`MONITOR`、`REPLICATION`、`TRANSACTION`、`SESSION`、`DDL`、`SHARDING`、`AUTH`、`METADATA`、`DIAGNOSTIC`、`ADMIN`、`CONNECTIVITY`、`OTHER`。
+
+下面这个实例上有个客户端在下单：插入、按客户查、改状态，偶尔做一次汇总。`aggregate` 有三成失败（汇总里有个除以 0），按类别汇总时写占了一半：
+
+```
+> mt.cmdstats()
+-- db.serverStatus().metrics.commands，间隔 1 秒采样两次，带 /s 的是每秒的量
++---------------+-------------+-------+----------+---------+--------+
+| command       | category    | ops/s | failed/s | failed% | share% |
++---------------+-------------+-------+----------+---------+--------+
+| find          | READ        | 381.4 |        0 |       0 |   33.8 |
+| insert        | WRITE       | 370.6 |        0 |       0 |   32.8 |
+| update        | WRITE       | 166.7 |        0 |       0 |   14.8 |
+| aggregate     | AGGREGATION |  97.1 |     30.4 |    31.3 |    8.6 |
+| getMore       | CURSOR      |  96.1 |        0 |       0 |    8.5 |
+| findAndModify | WRITE       |  16.7 |        0 |       0 |    1.5 |
+| serverStatus  | MONITOR     |     1 |        0 |       0 |    0.1 |
++---------------+-------------+-------+----------+---------+--------+
+7 rows in set
+
+> mt.cmdstats({groupBy: 'category'})
+-- db.serverStatus().metrics.commands，间隔 1 秒采样两次，带 /s 的是每秒的量
++-------------+----------+-------+----------+---------+--------+-------------------------------+
+| category    | commands | ops/s | failed/s | failed% | share% | top                           |
++-------------+----------+-------+----------+---------+--------+-------------------------------+
+| WRITE       |        3 | 415.9 |        0 |       0 |   49.1 | insert, update, findAndModify |
+| READ        |        1 | 285.6 |        0 |       0 |   33.7 | find                          |
+| AGGREGATION |        1 |  72.6 |     22.9 |    31.5 |    8.6 | aggregate                     |
+| CURSOR      |        1 |  71.6 |        0 |       0 |    8.5 | getMore                       |
+| MONITOR     |        1 |     1 |        0 |       0 |    0.1 | serverStatus                  |
++-------------+----------+-------+----------+---------+--------+-------------------------------+
+5 rows in set
+```
+
+- 只执行 `serverStatus`，不读 profiler、oplog 和业务集合。mongos 上看到的是 mongos 自己收到的命令。`serverStatus` 一行里有 `mt.cmdstats()` 自己的两次。
+- 和 `mt.status()` 里的 `ops/s`（`opcounters`）不是一回事：`opcounters.command` 不是这里各命令的总和，`query`、`insert`、`getmore` 等也是分开计的，两边对不上是正常的，不用对账。
+- 类别只说明命令是干什么的，不代表是哪个业务发来的，也不是精确的读写属性（比如带 `$out` 的 `aggregate` 也会写）。`hello` / `isMaster` 是驱动和副本集成员的心跳（建连接时的握手也是它），归 `HEARTBEAT`。
+- 不认识的命令归 `OTHER`，不会丢：以后版本新加的命令，以及 `<UNKNOWN>`（不存在的命令名，只有次数，没有 `failed`）。
+- `failed` 是命令返回错误的次数。写入的重复键之类是 `writeErrors`，命令本身成功，不算 `failed`。各版本算法不完全一样：比如 3.6 上执行中出错的 `aggregate` 不算 `failed`；8.0 上参数类型不对的 `find`，`total`、`failed` 都不加。
+- 3.6、4.4 只列出启动以来用过的命令，5.0 起列出全部（几百个），默认只列这期间执行过的。
+- 两次采样之间连到了别的节点或者重启过时，改用第二次的累计值并在开头写明；某个命令的计数变小了的不算进来，在最后列出。
 
 ### mt.explain()：执行计划
 

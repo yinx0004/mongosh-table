@@ -86,7 +86,7 @@ run('mt.cmds', function () { mt.cmds(); }, ['── 运行状态 ──', '─�
   '| mt.ps({secs, ns, all, sort}) | SHOW PROCESSLIST ', 'mt.config({showCmd: false})', "mt.help('ps') 看某个命令的详细用法"]);
 // 每个命令都有中英文的详细帮助
 var ALL_CMDS = ['host', 'latency', 'desc', 'planCache', 'check', 'ps', 'slow', 'top', 'locks', 'txns', 'repl', 'dbs', 'colls', 'frag', 'idx', 'unusedIdx', 'dupIdx', 'builds',
-  'explain', 'explainLog', 'logQuery', 'conns', 'oplog', 'status', 'cache', 'ttl', 'log', 'vars', 'engine', 'qstats', 'rsconf', 'profile', 'shards', 'balancer', 'pool', 'users', 'mem', 'cursors', 'flow', 'initialSync', 'concern', 'elections', 'conflicts'];
+  'explain', 'explainLog', 'logQuery', 'conns', 'oplog', 'status', 'cache', 'ttl', 'log', 'vars', 'engine', 'qstats', 'rsconf', 'profile', 'shards', 'balancer', 'pool', 'users', 'mem', 'cursors', 'flow', 'initialSync', 'concern', 'elections', 'conflicts', 'cmdstats'];
 run('mt.help each command', function () {
   var bad = [];
   ['zh', 'en'].forEach(function (lang) {
@@ -99,7 +99,7 @@ run('mt.help each command', function () {
   });
   mt.config({ lang: 'zh' });
   print(bad.length ? 'bad: ' + bad.join(' ') : 'all ' + ALL_CMDS.length + ' ok');
-}, ['all 43 ok']);
+}, ['all 44 ok']);
 run('mt.help one', function () { mt.help('mt.slow()'); mt.cmds('ps'); }, ['mt.slow() — 慢查询（profiler）    MySQL: mysql.slow_log', '用法：', '选项：', '输出：', '说明：', '另见：mt.explainLog()',
   'mt.ps() — 正在执行的操作', 'opid          操作 ID']);
 run('mt.help unknown', function () { mt.help('nope'); }, ["没有叫 nope 的命令。可以看：'host'、'mem'、'vars'"]);
@@ -567,6 +567,57 @@ run('mt.qstats cols', function () {
   var out = capOut(function () { mt.qstats('read'); });
   print(/read\.returned\/s:/.test(out) && !/write\./.test(out) && !/cursors\./.test(out) ? 'only read' : out);
 }, ['only read']);
+// mt.cmdstats：serverStatus().metrics.commands 每种命令的次数、失败数。listIndexes 一个不存在的集合在 3.6～8.0 上都算 failed
+run('mt.cmdstats totals', function () {
+  var li = function () { var x = db.serverStatus().metrics.commands.listIndexes; return x ? Number(x.failed.toNumber ? x.failed.toNumber() : x.failed) : 0; }, f0 = li();
+  for (var i = 0; i < 3; i++) { try { db.getSiblingDB('mtcsNone').runCommand({ listIndexes: 'nope' }); } catch (e) { /* mongosh 2 会抛 */ } }
+  var out = capOut(function () { mt.cmdstats({ interval: 0, command: 'LISTINDEXES', showCmd: false }); });
+  print(/\| command +\| category +\| ops +\| failed +\| failed% +\| share% \|/.test(out) ? 'totals cols' : out);
+  var r = /\| listIndexes +\| METADATA +\| +(\d+) \| +(\d+) \| +([\d.]+) \| +([\d.]+) \|/.exec(out);
+  print(r && Number(r[2]) >= f0 + 3 && Math.abs(Number(r[3]) - Math.round(r[2] / r[1] * 1000) / 10) < 0.01 ? 'failed counted' : out);
+  print(out.split('\n').filter(function (l) { return /^\| \S/.test(l) && !/^\| command /.test(l); }).length === 1 ? 'only listIndexes' : out);
+}, ['totals cols', 'failed counted', 'only listIndexes']);
+run('mt.cmdstats sampled', function () {
+  var out = capOut(function () { mt.cmdstats(); });
+  print(out.indexOf('-- db.serverStatus().metrics.commands，间隔 1 秒采样两次，带 /s 的是每秒的量') === 0 ? 'cmd line' : out);
+  print(/\| command +\| category +\| ops\/s +\| failed\/s +\| failed% +\| share% \|/.test(out) ? 'rate cols' : out);
+  print(/\| serverStatus +\| MONITOR +\| +[\d.]+ \|/.test(out) ? 'own serverStatus' : out);   // 采样自己的那次 serverStatus
+  var g = capOut(function () { mt.cmdstats({ interval: 0, groupBy: 'category', showCmd: false }); });
+  print(/\| category +\| commands +\| ops +\| failed +\| failed% +\| share% +\| top /.test(g) && /\| MONITOR +\| +\d+ \| +\d+ \|.*serverStatus/.test(g) ? 'group' : g);
+  var w = capOut(function () { mt.cmdstats({ interval: 0, category: ['read', 'MONITOR'], showCmd: false }); });
+  print(w.split('\n').every(function (l) { return !/^\| \S/.test(l) || /^\| command /.test(l) || /\| (READ|MONITOR) /.test(l); }) && /\| find +\| READ /.test(w) ? 'category filter' : w);
+}, ['cmd line', 'rate cols', 'own serverStatus', 'group', 'category filter']);
+// 用 _samples 直接给两次 serverStatus：不认识的命令、<UNKNOWN>、计数变小、重启、各种参数
+run('mt.cmdstats injected', function () {
+  var L = function (n) { return NumberLong(String(n)); }, t1 = new Date(), t0 = new Date(t1.getTime() - 10000);
+  var s0 = { host: 'h1', pid: 7, uptime: 100, uptimeMillis: L(100000), localTime: t0, metrics: { commands: {
+    find: { failed: L(0), total: L(100) }, insert: { failed: L(5), total: L(50) },
+    update: { arrayFilters: L(0), failed: L(0), pipeline: L(0), total: L(30) }, '<UNKNOWN>': L(2) } } };
+  var s1 = { host: 'h1', pid: 7, uptime: 110, uptimeMillis: L(110000), localTime: t1, metrics: { commands: {
+    find: { failed: L(10), total: L(200) }, insert: { failed: L(4), total: L(40) },
+    update: { arrayFilters: L(3), failed: L(0), pipeline: L(0), total: L(30) },
+    aggregate: { failed: L(5), total: L(10) }, fooBarNew: { failed: L(0), total: L(20) }, '<UNKNOWN>': L(12) } } };
+  var cs = function (o) { return capOut(function () { mt.cmdstats(Object.assign({ _samples: [s0, s1], showCmd: false }, o)); }); };
+  var out = cs({});
+  print(/\| find +\| READ +\| +10 \| +1 \| +10 \| +71\.4 \|/.test(out) ? 'rate' : out);
+  print(/\| fooBarNew +\| OTHER +\| +2 \|/.test(out) && /\| <UNKNOWN> +\| OTHER +\| +1 \| +\| +\| +7\.1 \|/.test(out) ? 'unknown kept' : out);
+  print(!/\| update /.test(out) && !/\| insert /.test(out) ? 'idle and down left out' : out);
+  print(out.indexOf('注意：这些命令两次采样之间计数变小了，不能相减，没有算进来：insert') >= 0 ? 'down note' : out);
+  var rows = out.split('\n').filter(function (l) { return /^\| \S/.test(l) && !/^\| command /.test(l); }).map(function (l) { return l.split('|')[1].trim(); });
+  print(rows.join(',') === 'find,fooBarNew,<UNKNOWN>,aggregate' ? 'ops order' : rows.join(','));
+  var f = cs({ sort: 'failed%' }).split('\n').filter(function (l) { return /^\| \S/.test(l) && !/^\| command /.test(l); }).map(function (l) { return l.split('|')[1].trim(); });
+  print(f[0] === 'aggregate' && f[1] === 'find' ? 'failed% order' : f.join(','));
+  print(/\| update +\| WRITE +\| +0 \| +0 \| +\|/.test(cs({ all: true })) ? 'all' : cs({ all: true }));
+  var g = cs({ groupBy: 'category' });
+  print(/\| OTHER +\| +2 \| +3 \| +0 \| +0 \| +21\.4 \| fooBarNew, <UNKNOWN> \|/.test(g) && /\| AGGREGATION +\| +1 \| +1 \| +0\.5 \| +50 \|/.test(g) ? 'group' : g);
+  print(/no matching|没有符合条件的命令在采样期间执行过/.test(cs({ category: 'ddl' })) ? 'none' : cs({ category: 'ddl' }));
+  print(/\| aggregate /.test(cs({ command: /^agg/ })) && cs({ command: ['FIND', 'aggregate'] }).split('\n').filter(function (l) { return /^\| (find|aggregate) /.test(l); }).length === 2 ? 'command filter' : 'command filter bad');
+  var rs = Object.assign({}, s1, { uptime: 3, uptimeMillis: L(3000) });
+  var r = cs({ _samples: [s0, rs] });
+  print(r.indexOf('注意：两次采样之间 h1 重启过：计数器不能相减，下面是第二次取到的启动以来的累计值') >= 0 && /\| find +\| READ +\| +200 \| +10 \| +5 \|/.test(r) && /\| insert +\| WRITE +\| +40 \|/.test(r) ? 'restart totals' : r);
+  var errs = [{ sort: 'x' }, { category: 'nope' }, { groupBy: 'ns' }, { _samples: [{ metrics: {} }] }].map(cs);   // 出错时打印一行 mongotab: ...
+  print(/sort 可以是/.test(errs[0]) && /没有类别 NOPE/.test(errs[1]) && /groupBy 只能是 'category'/.test(errs[2]) && /没有 metrics\.commands/.test(errs[3]) ? 'errors' : errs.join(' / '));
+}, ['rate', 'unknown kept', 'idle and down left out', 'down note', 'ops order', 'failed% order', 'all', 'group', 'none', 'command filter', 'restart totals', 'errors']);
 // mt.rsconf：测试用的单节点副本集，一个成员、一票：没有可选的列，也没有提示
 run('mt.rsconf', function () { mt.rsconf(); }, [
   '-- rs.conf(); rs.status(); db.adminCommand({getDefaultRWConcern: 1})', 'set: rs0', 'version: ', 'protocolVersion: 1', 'chainingAllowed: true',
