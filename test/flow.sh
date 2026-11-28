@@ -5,6 +5,8 @@
 #   lagged     the secondary is fsyncLock'ed (it stops applying the oplog) while a
 #              writer keeps inserting on the primary, with flowControlTargetLagSeconds
 #              lowered to 2 so throttling starts after 1 second of lag
+#   repl       mt.repl() on the locked secondary while the writer is still running:
+#              fetching goes on (or stops too, on 8.0) and nothing is applied
 #   idle       still throttling, but the writer has stopped, so no write waits
 #   after      the secondary unlocked and caught up
 #   secondary  mt.flow() run on the secondary
@@ -68,6 +70,7 @@ docker exec -d "$name-p" "$srvshell" --quiet --eval '
   while (Date.now() - t0 < 25000) c.insertOne({x: n++}, {writeConcern: {w: 1}});'
 sleep 10
 msh p --eval "var MT_PHASE = 'lagged'; var MT_SECONDARY = '$name-s:27017'" test/flow.js
+msh s --eval "var MT_PHASE = 'repl'" test/flow.js
 
 while [ $((SECONDS - writer_start)) -lt 28 ]; do sleep 1; done   # the writer stops 25 seconds after it started
 msh p --eval "var MT_PHASE = 'idle'" test/flow.js

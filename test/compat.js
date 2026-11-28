@@ -501,7 +501,35 @@ run('mt.logQuery others', function () {
   "db.getSiblingDB('mtest').orders.count({qty: 2})", "db.getSiblingDB('mtest').orders.distinct('qty', {})",
   "db.getSiblingDB('mtest').orders.deleteOne({qty: 9})", "db.getSiblingDB('mtest').getCollection('stats').find({a: 'it\\'s'})"]);
 
-run('mt.repl', function () { mt.repl(); }, ['-- rs.status()', 'set: rs0', '| name ', '| PRIMARY ', '| lagSecs |', '1 row in set']);
+run('mt.repl', function () { mt.repl(); }, ['-- rs.status(); local.oplog.rs first / last; db.serverStatus().metrics.repl', 'set: rs0', '| name ', '| PRIMARY ', '| lagSecs |', '1 row in set',
+  '── 复制链路（连的这个节点） ──', 'state: PRIMARY', 'majorityLagSecs: ', 'oplogWindow: ', 'margin: ', '注意：这是主节点：拉取、回放、buffer 在从节点上']);
+// 从节点上的复制链路：测试只有一个节点，用 _status / _samples 直接给 rs.status() 和两次 serverStatus
+run('mt.repl pipeline', function () {
+  var now = new Date(), t = Math.floor(now.getTime() / 1000), T = function (s0) { return Timestamp(s0, 1); };
+  var st = function (lag, src) {
+    return { set: 'rs0', date: now, optimes: { appliedOpTime: { ts: T(t - lag) }, lastCommittedOpTime: { ts: T(t - lag - 2) } }, members: [
+      { name: 'p:27017', state: 1, stateStr: 'PRIMARY', health: 1, optimeDate: now },
+      { name: 's:27017', state: 2, stateStr: 'SECONDARY', health: 1, self: true, optimeDate: new Date(now.getTime() - lag * 1000), syncSourceHost: src }] };
+  };
+  var ss = function (secs, net, applied, buf) {
+    return { host: 's:27017', pid: 7, uptime: 1000 + secs, uptimeMillis: NumberLong(String((1000 + secs) * 1000)), localTime: new Date(now.getTime() + secs * 1000), opcounters: {},
+      metrics: { repl: { network: { ops: NumberLong(String(net)), bytes: NumberLong(String(net * 600)), getmores: { num: NumberLong(String(net / 10)), totalMillis: NumberLong(String(net / 5)) } },
+        apply: { batchSize: NumberLong(String(applied)), batches: { num: NumberLong(String(applied / 10)), totalMillis: NumberLong(String(applied / 100)) } },
+        buffer: { count: NumberLong(String(buf)), sizeBytes: NumberLong(String(buf * 600)), maxSizeBytes: NumberLong('268435456') } } } };
+  };
+  var rp = function (lag, src, s1, s2) { return capOut(function () { mt.repl({ showCmd: false, _status: st(lag, src), _samples: [s1, s2] }); }); };
+  var slow = rp(5, 'p:27017', ss(0, 1000, 1000, 100), ss(1, 2000, 1200, 900));   // 拉了 1000、只回放 200，buffer 涨 800
+  print(/\n +fetchedOps\/s: 1000\n/.test(slow) && /\n +appliedOps\/s: 200\n/.test(slow) && /\n +buffer: 900 ops, 527\.3 KB \/ 256\.0 MB \(0\.2%\)\n/.test(slow) &&
+    /\n +bufferGrowth\/s: 800\n/.test(slow) && !/majorityLagSecs/.test(slow) && slow.indexOf('注意：回放跟不上拉取：buffer 每秒多 800 条') >= 0 ? 'ok apply slow' : slow);
+  var stall = rp(20, 'p:27017', ss(0, 1000, 1000, 5), ss(1, 1000, 1000, 5));
+  print(stall.indexOf('注意：回放停住了：buffer 里有 5 条') >= 0 && stall.indexOf('拉取跟不上') < 0 ? 'ok stalled' : stall);
+  var fetch = rp(30, 'p:27017', ss(0, 1000, 1000, 0), ss(1, 1100, 1100, 0));
+  print(fetch.indexOf('注意：这个节点落后 30s，buffer 却是空的：拉取跟不上，瓶颈在拉取这一侧（网络、同步源 p:27017 的负载）') >= 0 ? 'ok fetch slow' : fetch);
+  var nosrc = rp(0, '', ss(0, 1000, 1000, 0), ss(1, 1000, 1000, 0));
+  print(nosrc.indexOf('注意：这个节点没有同步源') >= 0 ? 'ok no source' : nosrc);
+  var far = rp(7200, 'p:27017', ss(0, 1000, 1000, 0), ss(1, 1100, 1100, 0));   // 测试的 oplog 窗口不到 2 小时
+  print(far.indexOf('注意：最慢的成员落后 2h 0m') >= 0 ? 'ok margin' : far);
+}, ['ok apply slow', 'ok stalled', 'ok fetch slow', 'ok no source', 'ok margin']);
 run('mt.dbs', function () { mt.dbs(); }, ['| name ', '| disk ', '| mtest ', '合计 ']);
 run('mt.colls', function () { mt.colls('mtest'); }, ['| orders | ', '| name   | count | avgDoc | logical | disk ']);
 // avgDoc = 逻辑大小 / 条数，和 $collStats 的 avgObjSize 一致
