@@ -361,7 +361,7 @@ mt.config({tz: '+08:00', limit: 100})        // 修改，只影响本会话
 | mt.pool({all})               | ProxySQL stats_mysql_connection_pool     | 连出去的连接池（mongos 到各分片、成员之间），按目标主机汇总；all 再按连接池列出                                                                                      |
 | mt.users('db')               | SELECT * FROM mysql.user                 | 用户和自定义角色：每个用户的库、角色、登录方式，自定义角色的权限和被几个用户直接用到；提示没开认证、权限过大、只能用 SHA-1、没有角色的用户；可传 'db'                |
 | mt.locks({all})              | sys.innodb_lock_waits                    | 谁在等锁、锁被谁占着；all 显示所有被占用的锁                                                                                                                         |
-| mt.conflicts('ns', {quick})  | SHOW STATUS LIKE 'Innodb_row_lock%'      | 写冲突：整台每秒多少次、执行中冲突过的操作、最近有冲突的操作按集合和写法分组；quick 只看前两项                                                                       |
+| mt.conflicts('ns', {quick})  | SHOW STATUS LIKE 'Innodb_row_lock%'      | 写冲突：整台每秒多少次、执行中冲突过的操作、最近有冲突的操作按集合、操作和写法分组；quick 只看前两项                                                                 |
 | mt.hot('ns', {history})      | performance_schema.data_lock_waits       | 热点：各集合每秒写入多少，这一刻同时在改同一个文档、用同一种写法的写操作；history 再读 oplog，看最近被写得最多的文档                                                 |
 | mt.txns({secs, sort})        | INFORMATION_SCHEMA.INNODB_TRX            | 未提交的事务：开了多久、空闲多久、多久后自动中止；secs 最短秒数，sort: 'desc' / 'asc'                                                                                |
 | mt.top({interval, ns})       | sys.schema_table_statistics              | 各集合读写耗时，忙的在前；interval 采样秒数，0 = 启动以来累计；ns 库或集合                                                                                           |
@@ -1640,7 +1640,7 @@ mt.locks({all: true})   // 所有被占用的锁，包括没人排队的
 几个操作同时改同一条文档时，WiredTiger 只让一个成功，其他的撞上写冲突（WriteConflict），在服务端自动重试。冲突多了，写入变慢、CPU 升高，重试到超时就失败。相当于 MySQL 那边看行锁等待（`Innodb_row_lock%`）。
 
 ```js
-mt.conflicts()                               // 整台每秒的冲突数、执行中冲突过的操作、最近 10 分钟有冲突的操作（按集合和写法）
+mt.conflicts()                               // 整台每秒的冲突数、执行中冲突过的操作、最近 10 分钟有冲突的操作（按集合、操作和写法）
 mt.conflicts({quick: true})                  // 只看整台和执行中的，不读 profiler / 日志；冲突很多时先用它
 mt.conflicts('shop.orders', {minutes: 30})   // 只看一个集合（或一个库），看最近 30 分钟
 mt.conflicts({source: 'log'})                // 只看慢日志（默认有 profiler 记录就用 profiler）
@@ -1652,15 +1652,15 @@ mt.conflicts({source: 'log'})                // 只看慢日志（默认有 prof
 |---|---|---|
 | 表头 | `serverStatus().metrics.operation.writeConflicts`，间隔 `interval` 秒采样两次 | `conflicts`（每秒写冲突次数）、`updated` / `deleted`（每秒更新、删除的文档数）、`conflicts/updated`（两者的比值，不是有冲突的请求占比：一个请求可以冲突多次）；有 `temporarilyUnavailableErrors` 等计数时一并列出 |
 | 执行中、发生过写冲突的操作 | `$currentOp` 的 `writeConflicts`（4.2 起） | 只说明它执行到现在冲突过几次，不代表此刻正在冲突 |
-| 最近有冲突的操作 | profiler 或慢日志，一次只用一个，不重复计数 | 按集合和查询形状分组：`ops`（有冲突的条数）、`conflicts`（合计）、`maxPerOp`、`failed`（有冲突、最后也失败了的）、`errors`（失败原因）、`topIds`（冲突最多的 `_id`）、`app`；下面一行是冲突集中度 |
+| 最近有冲突的操作 | profiler 或慢日志，一次只用一个，不重复计数 | 按集合、操作（`update`、`delete`、`findAndModify` 等）和查询形状分组：`ops`（有冲突的条数）、`conflicts`（合计）、`maxPerOp`、`failed`（有冲突、最后也失败了的）、`errors`（失败原因）、`topIds`（冲突最多的 `_id`）、`app`；下面一行是冲突集中度 |
 
 ```
 > mt.conflicts()
 -- db.serverStatus().metrics.operation.writeConflicts，间隔 1 秒采样两次，带 /s 的是每秒的量; db.getSiblingDB('admin').aggregate([{$currentOp: {allUsers: true}}, {$match: {active: true}}]); each db: system.profile.find().sort({$natural: -1}).limit(...)
-                     conflicts/s: 456.2
-                       updated/s: 409
+                     conflicts/s: 673.6
+                       updated/s: 559.2
                        deleted/s: 0
-               conflicts/updated: 1.12
+               conflicts/updated: 1.2
   temporarilyUnavailableErrors/s: 0
 transactionTooLargeForCacheErrors/s: 0
 
@@ -1668,21 +1668,21 @@ transactionTooLargeForCacheErrors/s: 0
 +-------+------+--------+----------------+--------------------------------------+----------+----------------+-----------------+---------------+
 | opid  | secs | op     | ns             | shape                                | _id      | writeConflicts | client          | app           |
 +-------+------+--------+----------------+--------------------------------------+----------+----------------+-----------------+---------------+
-| 15105 |    0 | update | shop.inventory | {_id: ?, stock: {$gt: ?}, $where: ?} | SKU-1001 |             11 | 127.0.0.1:42774 | stock-service |
-| 15160 |    0 | update | shop.accounts  | {_id: ?, $where: ?}                  | A-7      |              1 | 127.0.0.1:43046 | billing       |
+| 16649 |    0 | update | shop.inventory | {_id: ?, stock: {$gt: ?}, $where: ?} | SKU-1001 |              1 | 127.0.0.1:48266 | stock-service |
+| 16654 |    0 | update | shop.inventory | {_id: ?, stock: {$gt: ?}, $where: ?} | SKU-1001 |              1 | 127.0.0.1:48380 | stock-service |
 +-------+------+--------+----------------+--------------------------------------+----------+----------------+-----------------+---------------+
 2 rows in set
 
-── 最近 10 分钟有写冲突的操作（按集合和写法） ──
-+----------------+--------------------------------------+-----+-----------+----------+--------+--------------------------------+---------------+
-| ns             | shape                                | ops | conflicts | maxPerOp | failed | topIds                         | app           |
-+----------------+--------------------------------------+-----+-----------+----------+--------+--------------------------------+---------------+
-| shop.inventory | {_id: ?, stock: {$gt: ?}, $where: ?} | 434 |      2393 |       33 |      0 | SKU-1001 (2354), SKU-2002 (39) | stock-service |
-| shop.accounts  | {_id: ?, $where: ?}                  |  24 |        37 |        5 |      0 | A-7 (37)                       | billing       |
-+----------------+--------------------------------------+-----+-----------+----------+--------+--------------------------------+---------------+
+── 最近 10 分钟有写冲突的操作（按集合、操作和写法） ──
++----------------+--------+--------------------------------------+-----+-----------+----------+--------+--------------------------------+---------------+
+| ns             | op     | shape                                | ops | conflicts | maxPerOp | failed | topIds                         | app           |
++----------------+--------+--------------------------------------+-----+-----------+----------+--------+--------------------------------+---------------+
+| shop.inventory | update | {_id: ?, stock: {$gt: ?}, $where: ?} | 463 |      2691 |       22 |      0 | SKU-1001 (2659), SKU-2002 (32) | stock-service |
+| shop.accounts  | update | {_id: ?, $where: ?}                  |  30 |        54 |        5 |      0 | A-7 (54)                       | billing       |
++----------------+--------+--------------------------------------+-----+-----------+----------+--------+--------------------------------+---------------+
 2 rows in set
-冲突集中在：集合 shop.inventory（98%），写法 {_id: ?, stock: {$gt: ?}, $where: ?}（98%），_id SKU-1001 97%；只算记录下来的操作
-注意：来源：profiler（shop (level 1, slowms 20)），倒着读了 559 条，其中 559 条在这段时间里，最早的是 2026-11-28 14:02:30.615
+冲突集中在：集合 shop.inventory（98%），写法 update {_id: ?, stock: {$gt: ?}, $where: ?}（98%），_id SKU-1001 97%；只算记录下来的操作
+注意：来源：profiler（shop (level 1, slowms 20)），倒着读了 551 条，其中 551 条在这段时间里，最早的是 2026-11-28 16:15:31.182
 注意：conflicts/updated 只是两个速率的比值，不是有冲突的请求占比：一个请求可以冲突多次，冲突也可能来自删除和事务
 注意：profiler level 1 和慢日志都只记录慢操作（还受 sampleRate、filter 影响）：冲突了但不慢的不在下面，只计入上面的整台冲突数
 ```

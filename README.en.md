@@ -359,7 +359,7 @@ mt.config({tz: '+08:00', limit: 100})        // change them for this session
 | mt.pool({all})               | ProxySQL stats_mysql_connection_pool     | Outgoing connection pools (mongos to shards, between members) per target host; all = per pool too                                                                                                                                                     |
 | mt.users('db')               | SELECT * FROM mysql.user                 | Users and custom roles: each user's database, roles and login mechanisms, each custom role's privileges and how many users have it directly; notes authentication being off, overly powerful users, SHA-1 only and users without roles; optional 'db' |
 | mt.locks({all})              | sys.innodb_lock_waits                    | Who is waiting for a lock and who holds it; all = every lock that is held                                                                                                                                                                             |
-| mt.conflicts('ns', {quick})  | SHOW STATUS LIKE 'Innodb_row_lock%'      | Write conflicts: per second for the server, running operations that hit them, recent ones grouped by collection and query shape; quick = the first two only                                                                                           |
+| mt.conflicts('ns', {quick})  | SHOW STATUS LIKE 'Innodb_row_lock%'      | Write conflicts: per second for the server, running operations that hit them, recent ones grouped by collection, operation and query shape; quick = the first two only                                                                                |
 | mt.hot('ns', {history})      | performance_schema.data_lock_waits       | Hot spots: writes per second per collection, write operations changing the same document or using the same query shape right now; history also reads the oplog for the documents written most recently                                                |
 | mt.txns({secs, sort})        | INFORMATION_SCHEMA.INNODB_TRX            | Open transactions: how long open, how long idle, when they get aborted; secs = minimum seconds, sort: 'desc' / 'asc'                                                                                                                                  |
 | mt.top({interval, ns})       | sys.schema_table_statistics              | Read/write time per collection, busiest first; interval = seconds to sample, 0 = totals since startup; ns = db or collection                                                                                                                          |
@@ -1638,7 +1638,7 @@ This is what it looks like after `db.fsyncLock()`: `fsyncLockWorker` holds the g
 When several operations change the same document at once, WiredTiger lets one succeed and the others hit a write conflict (WriteConflict) and retry on the server. Many conflicts slow writes and raise CPU; an operation that keeps retrying until its time limit fails. Roughly the row lock waits (`Innodb_row_lock%`) on the MySQL side.
 
 ```js
-mt.conflicts()                               // conflicts per second, running operations that hit them, operations with conflicts in the last 10 minutes (by collection and query shape)
+mt.conflicts()                               // conflicts per second, running operations that hit them, operations with conflicts in the last 10 minutes (by collection, operation and query shape)
 mt.conflicts({quick: true})                  // the server and running operations only, no profiler or log; use it first when conflicts are heavy
 mt.conflicts('shop.orders', {minutes: 30})   // one collection (or database), the last 30 minutes
 mt.conflicts({source: 'log'})                // the slow log only (by default the profiler when it has entries)
@@ -1650,32 +1650,30 @@ Three parts:
 |---|---|---|
 | header | `serverStatus().metrics.operation.writeConflicts`, sampled twice `interval` seconds apart | `conflicts` (write conflicts per second), `updated` / `deleted` (documents updated, deleted per second), `conflicts/updated` (their ratio, not the share of requests that had conflicts: one request can conflict many times); `temporarilyUnavailableErrors` and the like when present |
 | running operations that have had write conflicts | `writeConflicts` in `$currentOp` (4.2+) | how many conflicts an operation has had so far, not that it is conflicting right now |
-| recent operations with conflicts | the profiler or the slow log, one per call, never both | grouped by collection and query shape: `ops` (operations with conflicts), `conflicts` (total), `maxPerOp`, `failed` (had conflicts and then failed), `errors` (why), `topIds` (the `_id` values with most conflicts), `app`; the line below gives the concentration |
+| recent operations with conflicts | the profiler or the slow log, one per call, never both | grouped by collection, operation (`update`, `delete`, `findAndModify` and so on) and query shape: `ops` (operations with conflicts), `conflicts` (total), `maxPerOp`, `failed` (had conflicts and then failed), `errors` (why), `topIds` (the `_id` values with most conflicts), `app`; the line below gives the concentration |
 
 ```
 > mt.conflicts()
 -- db.serverStatus().metrics.operation.writeConflicts; sampled twice 1 s apart, /s values are per second; db.getSiblingDB('admin').aggregate([{$currentOp: {allUsers: true}}, {$match: {active: true}}]); each db: system.profile.find().sort({$natural: -1}).limit(...)
-                     conflicts/s: 614.3
-                       updated/s: 534.3
+                     conflicts/s: 0
+                       updated/s: 0
                        deleted/s: 0
-               conflicts/updated: 1.15
   temporarilyUnavailableErrors/s: 0
 transactionTooLargeForCacheErrors/s: 0
 
 ── running operations that have had write conflicts ──
 none
 
-── operations with write conflicts in the last 10 minutes (by collection and query shape) ──
-+----------------+--------------------------------------+-----+-----------+----------+--------+--------------------------------+---------------+
-| ns             | shape                                | ops | conflicts | maxPerOp | failed | topIds                         | app           |
-+----------------+--------------------------------------+-----+-----------+----------+--------+--------------------------------+---------------+
-| shop.inventory | {_id: ?, stock: {$gt: ?}, $where: ?} | 403 |      2065 |       26 |      0 | SKU-1001 (2029), SKU-2002 (36) | stock-service |
-| shop.accounts  | {_id: ?, $where: ?}                  |  31 |        50 |        5 |      0 | A-7 (50)                       | billing       |
-+----------------+--------------------------------------+-----+-----------+----------+--------+--------------------------------+---------------+
+── operations with write conflicts in the last 10 minutes (by collection, operation and query shape) ──
++----------------+--------+--------------------------------------+-----+-----------+----------+--------+--------------------------------+---------------+
+| ns             | op     | shape                                | ops | conflicts | maxPerOp | failed | topIds                         | app           |
++----------------+--------+--------------------------------------+-----+-----------+----------+--------+--------------------------------+---------------+
+| shop.inventory | update | {_id: ?, stock: {$gt: ?}, $where: ?} | 451 |      2571 |       22 |      0 | SKU-1001 (2541), SKU-2002 (30) | stock-service |
+| shop.accounts  | update | {_id: ?, $where: ?}                  |  26 |        47 |        5 |      0 | A-7 (47)                       | billing       |
++----------------+--------+--------------------------------------+-----+-----------+----------+--------+--------------------------------+---------------+
 2 rows in set
-conflicts are concentrated in: collection shop.inventory (98%), query shape {_id: ?, stock: {$gt: ?}, $where: ?} (98%), _id SKU-1001 96%; recorded operations only
-Note: source: the profiler (shop (level 1, slowms 20)); read 554 entries newest first, 554 of them in this period, the oldest at 2026-11-28 14:02:39.135
-Note: conflicts/updated is only the ratio of two rates, not the share of requests that had conflicts: one request can conflict many times, and conflicts can also come from deletes and transactions
+conflicts are concentrated in: collection shop.inventory (98%), query shape update {_id: ?, stock: {$gt: ?}, $where: ?} (98%), _id SKU-1001 97%; recorded operations only
+Note: source: the profiler (shop (level 1, slowms 20)); read 554 entries newest first, 554 of them in this period, the oldest at 2026-11-28 16:15:37.710
 Note: profiler level 1 and the slow log record slow operations only (also subject to sampleRate and filter): conflicts in operations that were not slow are not below, only in the server-wide count above
 ```
 
