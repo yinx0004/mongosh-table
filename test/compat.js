@@ -270,7 +270,16 @@ if (TXN) {
   var sess = db.getMongo().startSession();
   sess.startTransaction();
   sess.getDatabase('mtx').c.insertOne({ a: 1 });
-  run('mt.txns', function () { mt.txns({ table: true }); }, ["-- db.getSiblingDB('admin').aggregate([{$currentOp: {allUsers: true, idleConnections: true}}])", '| lsid ', '| idle ', '| openSecs ']);
+  run('mt.txns', function () { mt.txns({ table: true }); }, [
+    "-- db.serverStatus().transactions，间隔 1 秒采样两次，带 /s 的是每秒的量; db.getSiblingDB('admin').aggregate([{$currentOp: {allUsers: true, idleConnections: true}}]) → transaction",
+    'open: 1\n', 'inactive: 1\n', 'started/s: ', 'committed/s: ', 'aborted/s: ', '| lsid ', '| idle ', '| openSecs '
+  ]);
+  // 表头的计数：interval: 0 是启动以来的累计；prepared 4.2 起才有
+  run('mt.txns counts', function () {
+    var out = capOut(function () { mt.txns({ interval: 0, showCmd: false }); }), hasPrep = 'currentPrepared' in db.serverStatus().transactions;
+    print(/\n? *started: \d+\n *committed: \d+\n *aborted: \d+\n/.test(out) && !/\/s:/.test(out) ? 'ok totals' : out);
+    print(/prepared: 0/.test(out) === hasPrep ? 'ok prepared' : out);
+  }, ['ok totals', 'ok prepared']);
   run('mt.txns secs filter', function () { mt.txns({ secs: 100000 }); }, ['Empty set']);
   run('mt.txns sort asc', function () { mt.txns({ sort: 'asc', cols: 'state,openSecs' }); }, ['| idle  ']);
   sess.abortTransaction();
@@ -857,6 +866,7 @@ run('mt.cursors', function () {
   var out = capOut(function () { mt.cursors({ ns: 'mtcur', width: 400, maxCol: 0 }); });
   print(/^-- db\.serverStatus\(\)\.metrics\.cursor[^\n]*\n +open: \d+\n +noTimeout: [1-9]\d*\n +pinned: \d+\n +timedOut: \d+\n/.test(out) && /cursorTimeout: 10m 0s\n *sessionTimeout: 30m 0s/.test(out) ? 'header' : out);
   print(/totalOpened: \d+/.test(out) === (vmaj >= 5) ? 'totalOpened right' : out);
+  print(/\n *getMore\/s: [\d.]+\n/.test(out) && /opened\/s: [\d.]+/.test(out) === (vmaj >= 5) ? 'ok getMore rate' : out);
   if (cur42) {
     print((out.match(/\| \d+ +\| mtcur\.t +\| +\d+ \| +\d+ \| +\d+ \| +\d+ \|/g) || []).length === 3 && /3 rows in set/.test(out) ? 'three cursors' : out);
     print(/\| noTimeout +\| COLLSCAN \| \{find: t, filter: \{\}\} +\|/.test(out) ? 'noTimeout row' : out);
@@ -865,7 +875,7 @@ run('mt.cursors', function () {
     print(/4\.2 之前 \$currentOp 列不出空闲的游标/.test(out) ? 'three cursors\nnoTimeout row\naggregate with comment' : out);
   }
   print(/注意：有 [1-9]\d* 个 noCursorTimeout 的游标/.test(out) ? 'noTimeout note' : out);
-}, ['header', 'totalOpened right', 'three cursors', 'noTimeout row', 'aggregate with comment', 'noTimeout note']);
+}, ['header', 'totalOpened right', 'ok getMore rate', 'three cursors', 'noTimeout row', 'aggregate with comment', 'noTimeout note']);
 run('mt.cursors filters', function () {
   var o1 = capOut(function () { mt.cursors({ ns: 'mtcur.other', showCmd: false }); });
   var o2 = capOut(function () { mt.cursors({ ns: 'mtcur', secs: 3600, showCmd: false }); });
@@ -957,8 +967,14 @@ var ckd = db.getSiblingDB('mtcheck'); ckd.dropDatabase();
 ckd.c.insertOne({ a: 1, b: 1 }); ckd.c.createIndex({ a: 1 }); ckd.c.createIndex({ a: 1, b: 1 });
 run('mt.check', function () { mt.check({ table: true }); }, [
   '-- serverStatus, currentOp', 'role: PRIMARY (rs0)', 'uptime: ', '| check ', '| 启动警告 ', '| 写入被锁（fsyncLock） | OK ', '| FCV 版本 ', '| 副本集成员 ', '| 复制延迟 ',
-  '| oplog 窗口 ', '| 缓存使用率 ', '| 连接数 ', '| 冗余索引 ', '| WARN   | 1 个，共 ', '| 没被用过的索引 ', 'INFO', '| 可回收的磁盘空间 '
+  '| oplog 窗口 ', '| 缓存使用率 ', '| 连接数 ', '| 磁盘空间（数据目录） ', '| 冗余索引 ', '| WARN   | 1 个，共 ', '| 没被用过的索引 ', 'INFO', '| 可回收的磁盘空间 '
 ]);
+// 磁盘空间：阈值调到 0 时一定是 CRIT（值是 dbStats 的 fsUsedSize / fsTotalSize）
+run('mt.check disk', function () {
+  var out = capOut(function () { mt.check({ quick: true, thresholds: { disk: [0, 0] }, table: true }); });
+  print(/\| 磁盘空间（数据目录） +\| CRIT +\| [\d.]+% \([\d.]+ [KMGT]?B \/ [\d.]+ [KMGT]?B\) +\| mt\.dbs\(\) +\|/.test(out) && out.indexOf('改过的阈值：disk 0 / 0%') >= 0 ? 'ok disk crit' : out);
+  print(out.indexOf('没有检查索引、TTL 和可回收的磁盘空间') >= 0 ? 'ok quick note' : out);
+}, ['ok disk crit', 'ok quick note']);
 run('mt.check problems', function () {
   db.adminCommand({ setParameter: 1, ttlMonitorEnabled: false });
   db.fsyncLock();

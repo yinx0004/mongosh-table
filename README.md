@@ -483,7 +483,7 @@ mt.ps() — 正在执行的操作    MySQL: SHOW PROCESSLIST
 ```js
 mt.check()                  // 全部检查
 mt.check({issues: true})    // 只看 WARN / CRIT / UNKNOWN
-mt.check({quick: true})     // 跳过逐个集合的检查（索引、TTL、磁盘空间）
+mt.check({quick: true})     // 跳过逐个集合的检查（索引、TTL、可回收的磁盘空间）
 mt.check({deep: true})      // 服务器压力大时也照样做逐个集合的检查（默认会跳过）
 mt.check({maxColls: 5000, budgetMs: 120000})   // 逐个集合的检查最多查 5000 个集合、2 分钟；0 = 不限
 mt.check({thresholds: {lag: [30, 300], oplog: [48, 6]}})   // 这一次用别的阈值
@@ -502,6 +502,7 @@ mt.config({checkThresholds: {longOps: [600, 3600]}})      // 改本会话的默�
 | 读写并发票据 | 已用 / 总数（7.0 起总数会自动调整，比的是当时的总数） | ≥ 80% | ≥ 95% | `tickets` |
 | 等锁队列 | `globalLock.currentQueue` 读 + 写 | ≥ 5 | ≥ 50 | `queue` |
 | 连接数 | current / (current + available) | ≥ 80% | ≥ 95% | `conns` |
+| 磁盘空间（数据目录） | `dbStats` 的 fsUsedSize / fsTotalSize：数据目录所在的文件系统；日志、journal 在别的盘上时不在这里 | ≥ 80% | ≥ 90% | `disk` |
 | 长时间运行的操作 | 客户端的操作 | 超过 60 秒 | 超过 600 秒 | `longOps`（秒） |
 | 等锁的操作 / 长事务 | `waitingForLock` / 开了 30 秒以上 | 有 | | 长事务：`txns`（秒） |
 | TTL 线程 / profiler | `ttlMonitorEnabled` / 有库是 level 2 | 停了 / 有 | | |
@@ -519,7 +520,7 @@ mt.config({checkThresholds: {longOps: [600, 3600]}})      // 改本会话的默�
    host: db1
 version: 7.0.48
    role: PRIMARY (rs0)
- uptime: 19s
+ uptime: 2m 52s
 +-----------------------+--------+------------------------------------------------------------------+----------------------------------------------------------+
 | check                 | status | value                                                            | advice                                                   |
 +-----------------------+--------+------------------------------------------------------------------+----------------------------------------------------------+
@@ -528,24 +529,25 @@ version: 7.0.48
 | FCV 版本              | OK     | FCV 7.0，二进制 7.0                                              |                                                          |
 | 副本集成员            | OK     | 1 个成员，都正常                                                 | mt.repl()                                                |
 | 复制延迟              | OK     | 0s                                                               | mt.repl()                                                |
-| oplog 窗口            | INFO   | 7s，还没写满（用了 0.2%），时间太短估不出写满后能覆盖多久        | mt.oplog()                                               |
-| 缓存使用率            | OK     | 0.2% (15.1 MB / 7.3 GB)                                          | mt.cache()                                               |
+| oplog 窗口            | INFO   | 2m 20s，还没写满（用了 0.9%），时间太短估不出写满后能覆盖多久    | mt.oplog()                                               |
+| 缓存使用率            | OK     | 0.6% (46.5 MB / 7.3 GB)                                          | mt.cache()                                               |
 | 缓存脏数据            | OK     | 0.0% (0 B)                                                       | mt.status()                                              |
-| 读写并发票据          | OK     | read 1/10, write 1/10                                            | mt.ps()                                                  |
-| 等锁队列              | OK     | readers 0, writers 3                                             | mt.locks()                                               |
-| 连接数                | OK     | 10 / 8192 (0.1%)                                                 | mt.conns()                                               |
+| 读写并发票据          | OK     | read 1/10, write 4/10                                            | mt.ps()                                                  |
+| 等锁队列              | WARN   | readers 0, writers 6                                             | mt.locks()                                               |
+| 连接数                | OK     | 37 / 8192 (0.5%)                                                 | mt.conns()                                               |
+| 磁盘空间（数据目录）  | OK     | 59.2% (34.8 GB / 58.8 GB)                                        | mt.dbs()                                                 |
 | 长时间运行的操作      | OK     | 没有超过 60 秒的                                                 |                                                          |
-| 等锁的操作            | WARN   | 1 个                                                             | mt.locks()                                               |
+| 等锁的操作            | WARN   | 3 个                                                             | mt.locks()                                               |
 | 长事务                | OK     | 没有开了 30 秒以上的                                             |                                                          |
 | 正在建的索引          | OK     | 0 个                                                             |                                                          |
 | TTL 线程              | WARN   | 已停止                                                           | 确认不是有意停的后：setParameter ttlMonitorEnabled: true |
 | profiler              | OK     | 没有库是 level 2                                                 |                                                          |
-| TTL 超期              | WARN   | 1 个超期 1 小时以上，最多 5h 30m                                 | mt.ttl()                                                 |
-| 冗余索引              | WARN   | 1 个，共 116.0 KB                                                | mt.dupIdx()                                              |
-| 没被用过的索引        | INFO   | 只运行了 19s，统计不够，满 7 天再看                              | mt.unusedIdx()                                           |
-| 可回收的磁盘空间      | OK     | 0 B / 1.4 MB（0.0%）                                             |                                                          |
+| TTL 超期              | WARN   | 1 个超期 1 小时以上，最多 5h 32m                                 | mt.ttl()                                                 |
+| 冗余索引              | WARN   | 1 个，共 20.0 KB                                                 | mt.dupIdx()                                              |
+| 没被用过的索引        | INFO   | 只运行了 2m 52s，统计不够，满 7 天再看                           | mt.unusedIdx()                                           |
+| 可回收的磁盘空间      | OK     | 132.0 KB / 592.0 KB（22.3%）                                     |                                                          |
 +-----------------------+--------+------------------------------------------------------------------+----------------------------------------------------------+
-CRIT 1，WARN 5，OK 13，INFO 2 （逐个集合的检查：2/2 个集合）
+CRIT 1，WARN 6，OK 13，INFO 2 （逐个集合的检查：4/4 个集合）
 ```
 
 - 某一项查不了（比如没有权限）只把这一项标成 UNKNOWN，写上原因，其他项照常检查。
@@ -626,11 +628,12 @@ CRIT 1，WARN 5，OK 13，INFO 2 （逐个集合的检查：2/2 个集合）
 mt.cursors()                // 计数，以及每个空闲的游标
 mt.cursors({secs: 600})     // 只看空闲了 10 分钟以上的
 mt.cursors({ns: 'shop'})    // 只看一个库；也可以写 'shop.orders'
+mt.cursors({interval: 0})   // getMore 用启动以来的累计值，不等
 ```
 
 | 字段 | 说明 |
 |---|---|
-| 表头 | `open` 打开着的游标数、`noTimeout` 其中设了 noCursorTimeout 的、`pinned` 正在被读的、`timedOut` 启动以来因为空闲超时被回收的、`totalOpened` 启动以来一共打开过多少（5.0 起）、`cursorTimeout` 和 `sessionTimeout`（见下面的说明） |
+| 表头 | `open` 打开着的游标数、`noTimeout` 其中设了 noCursorTimeout 的、`pinned` 正在被读的、`timedOut` 启动以来因为空闲超时被回收的、`totalOpened` 启动以来一共打开过多少（5.0 起）、`getMore/s` 每秒的 getMore（`opcounters.getmore`，间隔 1 秒采样两次）、`opened/s` 每秒新开的游标（5.0 起）、`cursorTimeout` 和 `sessionTimeout`（见下面的说明） |
 | `cursorId` | 游标 ID，关掉它时要用 |
 | `shard` | 经 mongos 时，游标在哪个分片上 |
 | `idleSecs` / `ageSecs` | 空闲了多少秒、打开了多少秒 |
@@ -638,16 +641,18 @@ mt.cursors({ns: 'shop'})    // 只看一个库；也可以写 'shop.orders'
 | `flags` | `noTimeout`、`tailable`、`awaitData` |
 | `command` | 打开这个游标的命令：find 的条件或 aggregate 的管道；程序带了 `comment` 时放在最前面；`batchSize` 之类游标本身的设置不列 |
 
-下面是 MongoDB 7.0 上几个程序读到一半的游标：一个导出任务开了 noCursorTimeout、读了 3000 条就停了；一个带 `comment: 'daily-report'` 的报表；还有两个查询只取了第一批。
+下面是 MongoDB 7.0 上几个程序读到一半的游标：一个导出任务开了 noCursorTimeout、读了第一批 1000 条就停了；一个带 `comment: 'daily-report'` 的报表；还有两个查询只取了第一批。另外有个程序一直在分批读（每秒 3000 多次 getMore），最后一行是它这一刻正读到一半的游标。
 
 ```
 > mt.cursors()
--- db.serverStatus().metrics.cursor; getParameter cursorTimeoutMillis, localLogicalSessionTimeoutMinutes; aggregate([{$currentOp: {allUsers: true, idleCursors: true}}, {$match: {type: 'idleCursor'}}])
-          open: 4
+-- db.serverStatus().metrics.cursor, opcounters.getmore，间隔 1 秒采样两次，带 /s 的是每秒的量; getParameter cursorTimeoutMillis, localLogicalSessionTimeoutMinutes; aggregate([{$currentOp: {allUsers: true, idleCursors: true}}, {$match: {type: 'idleCursor'}}])
+          open: 6
      noTimeout: 1
-        pinned: 0
+        pinned: 1
       timedOut: 0
-   totalOpened: 7
+   totalOpened: 22763
+     getMore/s: 3410.9
+      opened/s: 684.6
  cursorTimeout: 10m 0s
 sessionTimeout: 30m 0s
 
@@ -655,12 +660,13 @@ sessionTimeout: 30m 0s
 +---------------------+----------------+----------+---------+------+---------+-----------+-------------------------------------+--------------------------------------------------------------+
 | cursorId            | ns             | idleSecs | ageSecs | docs | batches | flags     | plan                                | command                                                      |
 +---------------------+----------------+----------+---------+------+---------+-----------+-------------------------------------+--------------------------------------------------------------+
-| 4382608709592319410 | shop.orders    |      103 |     103 | 3000 |       3 | noTimeout | COLLSCAN                            | {find: orders, filter: {}, projection: {orderNo: 1, amoun... |
-| 5178228565502310856 | shop.orders    |       63 |      63 |  500 |       1 |           | IXSCAN { status: 1, createdAt: -1 } | {comment: daily-report, aggregate: orders, pipeline: [{$m... |
-| 5282542937179335357 | shop.orders    |       33 |      33 |  101 |       1 |           | IXSCAN { status: 1, createdAt: -1 } | {find: orders, filter: {status: new}, sort: {createdAt: -1}} |
-| 8019749106198471030 | shop.customers |       33 |      33 |    2 |       1 |           | COLLSCAN                            | {find: customers, filter: {}}                                |
+| 1713474096017417020 | shop.orders    |       96 |      96 | 1000 |       1 | noTimeout | COLLSCAN                            | {find: orders, filter: {}, projection: {orderNo: 1, amoun... |
+| 6810325218194392167 | shop.orders    |       76 |      76 |  500 |       1 |           | IXSCAN { status: 1, createdAt: -1 } | {comment: daily-report, aggregate: orders, pipeline: [{$m... |
+| 6727397849901988215 | shop.orders    |       56 |      56 |  101 |       1 |           | IXSCAN { status: 1, createdAt: -1 } | {find: orders, filter: {status: new}, sort: {createdAt: -1}} |
+| 6354901462485508135 | shop.customers |       56 |      56 |    2 |       1 |           | COLLSCAN                            | {find: customers, filter: {}}                                |
+| 1128062482698912645 | shop.orders    |        0 |       0 |  400 |       4 |           | COLLSCAN                            | {find: orders, filter: {}, limit: 600}                       |
 +---------------------+----------------+----------+---------+------+---------+-----------+-------------------------------------+--------------------------------------------------------------+
-4 rows in set
+5 rows in set
 注意：有 1 个 noCursorTimeout 的游标：不受 cursorTimeout 限制，程序不读完也不关就可能一直留在服务端；确认没用了可以用 killCursors 关掉
 ```
 
@@ -1830,9 +1836,12 @@ oplogEntries: 27931
 mt.txns()                 // 开得最久的在前
 mt.txns({secs: 10})       // 只看开了 10 秒以上的
 mt.txns({sort: 'asc'})    // 最短的在前；也可以给排序文档如 {client: 1}
+mt.txns({interval: 0})    // 表头用启动以来的累计值，不等
 ```
 
-执行的是 `$currentOp` 聚合（含空闲连接和会话），只取带 `transaction` 字段的；两条语句之间空闲的事务也在里面（`type: idleSession`）。
+表头来自 `db.serverStatus().transactions`，间隔 1 秒采样两次：`open` / `active` / `inactive` 现在打开着的事务（其中正在执行语句的、两条语句之间空闲的），`prepared` 已经 prepare 的（4.2 起），`started` / `committed` / `aborted` 每秒开始、提交、中止多少，`aborted%` 是这段时间里中止的占比（aborted ÷ (committed + aborted)），不是同一批事务最后失败的比例。
+
+下面的表执行的是 `$currentOp` 聚合（含空闲连接和会话），只取带 `transaction` 字段的；两条语句之间空闲的事务也在里面（`type: idleSession`）。
 
 | 列 | 说明 |
 |---|---|
@@ -1847,12 +1856,21 @@ mt.txns({sort: 'asc'})    // 最短的在前；也可以给排序文档如 {clie
 
 ```
 > mt.txns()
--- db.getSiblingDB('admin').aggregate([{$currentOp: {allUsers: true, idleConnections: true}}]) → transaction
-+--------------------------------------+-----------+-------+----------+------------+----------+-------------------------+-----------+------+---------------------+----------------+----+
-| lsid                                 | txnNumber | state | openSecs | activeSecs | idleSecs | start                   | expiresIn | opid | client              | app            | ns |
-+--------------------------------------+-----------+-------+----------+------------+----------+-------------------------+-----------+------+---------------------+----------------+----+
-| 02581e23-79b1-42d1-80e5-e71a10e947a7 |         3 | idle  |        0 |          0 |        0 | 2026-11-22 08:26:06.151 |        60 |      | 192.168.117.5:45476 | mongosh 2.14.2 |    |
-+--------------------------------------+-----------+-------+----------+------------+----------+-------------------------+-----------+------+---------------------+----------------+----+
+-- db.serverStatus().transactions，间隔 1 秒采样两次，带 /s 的是每秒的量; db.getSiblingDB('admin').aggregate([{$currentOp: {allUsers: true, idleConnections: true}}]) → transaction
+       open: 1
+     active: 0
+   inactive: 1
+   prepared: 0
+  started/s: 306.5
+committed/s: 276.6
+  aborted/s: 30.8
+   aborted%: 10
+
++--------------------------------------+-----------+-------+----------+------------+----------+-------------------------+-----------+------+-----------------+---------------+----+
+| lsid                                 | txnNumber | state | openSecs | activeSecs | idleSecs | start                   | expiresIn | opid | client          | app           | ns |
++--------------------------------------+-----------+-------+----------+------------+----------+-------------------------+-----------+------+-----------------+---------------+----+
+| 99ee5728-99e7-4eb0-a160-79133140133f |         1 | idle  |       20 |          0 |       20 | 2026-11-28 16:53:29.988 |        40 |      | 127.0.0.1:50318 | order-service |    |
++--------------------------------------+-----------+-------+----------+------------+----------+-------------------------+-----------+------+-----------------+---------------+----+
 1 row in set
 ```
 
