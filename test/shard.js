@@ -90,14 +90,17 @@ run('mongos: mt.status', function () { mt.status({ interval: 0, cols: 'role' });
 run('mongos: mt.cmdstats', function () {
   db.getSiblingDB('shop').orders.find({ customerId: 1 }).toArray();
   var out = capOut(function () { mt.cmdstats({ interval: 0, category: 'read' }); });
-  print(out.indexOf('-- db.serverStatus().metrics.commands') === 0 && /\| find +\| READ +\| +\d+ \| +\d+ \| +[\d.]+ \|/.test(out) ? 'find on mongos' : out);
+  print(out.indexOf('-- db.serverStatus().metrics.commands') === 0 && /\| find +\| READ +\| +\d+ \| +\d+ \| +[\d.]+ \|/.test(out) ? 'ok find on mongos' : out);
   var g = capOut(function () { mt.cmdstats({ groupBy: 'category', showCmd: false }); });
-  print(/\| category +\| commands +\| ops\/s /.test(g) && /\| MONITOR /.test(g) ? 'sampled group' : g);
-}, ['find on mongos', 'sampled group']);
+  print(/\| category +\| commands +\| ops\/s /.test(g) && /\| MONITOR /.test(g) ? 'ok sampled group' : g);
+}, ['ok find on mongos', 'ok sampled group']);
 // mt.hot 经 mongos：没有 top，只看执行中的写入
 run('mongos: mt.hot', function () { mt.hot({ interval: 0 }); }, [
   "-- db.getSiblingDB('admin').aggregate([{$currentOp: {allUsers: true}}, {$match: {active: true}}])",
   '注意：各集合的写入速率要连 mongod 看（mongos 上没有 top 命令），这里只看执行中的写入', '── 这一刻同时在改同一个文档的写操作 ──'
+]);
+run('mongos: mt.hot history', function () { mt.hot({ history: true, interval: 0, showCmd: false }); }, [
+  '── 最近 30 秒 oplog 里被更新得最多的文档 ──', '经 mongos 看不了 oplog：连各分片的成员（最好是从节点）执行 mt.hot({history: true})'
 ]);
 run('mongos: mt.vars', function () { mt.vars('ttlMonitor'); }, ['-- db.adminCommand({getParameter: ']);
 run('mongos: mt.users', function () { mt.users(); }, ['-- db.adminCommand({usersInfo: {forAllDBs: true}})', 'authorization: disabled', '── 用户 ──', '注意：没开认证']);
