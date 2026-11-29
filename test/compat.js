@@ -618,6 +618,47 @@ run('mt.idx', function () { mt.idx('orders'.length ? 'mtest.orders' : ''); }, ['
 run('mt.idx coll object', function () { mt.idx(c, 'name,key,options'); }, ['| customer.name_1_createdAt_-1 | {customer.name: 1, createdAt: -1} |']);
 run('mt.idx missing', function () { mt.idx('nope_no_such'); }, ['mongotab: 集合 test.nope_no_such 不存在']);
 run('mt.conns', function () { mt.conns(); }, ['current: ', '| client ', '| conns |']);
+// mt.conns 分组：真实的（这个 shell 自己的连接有 appName 和 clientMetadata）；读 / 写 / 长操作的分法用 _ops 直接给 $currentOp 的结果
+run('mt.conns groupBy', function () {
+  var app = capOut(function () { mt.conns({ groupBy: 'app', showCmd: false, table: true }); });
+  print(/\| app +\| conns \| active \| reads \| writes \| long \| clients \| drivers +\|/.test(app) && /\| +[1-9]\d* \| +\d+ \| +\d+ \| +\d+ \| +\d+ \| +[1-9]\d* \| \S/.test(app) ? 'ok app' : app);
+  var drv = capOut(function () { mt.conns({ groupBy: 'driver', showCmd: false, table: true }); });
+  print(/\| driver +\| conns \| active \| reads \| writes \| long \| apps +\|/.test(drv) && /注意：active \/ reads \/ writes \/ long 只数这一刻正在执行的操作/.test(drv) ? 'ok driver' : drv);
+  var bad = capOut(function () { try { mt.conns({ groupBy: 'ip' }); } catch (e) { print(e.message); } });
+  print(bad.indexOf("groupBy 可以是 'client'（默认，按客户端 IP）、'app'（appName）、'driver'（驱动名和版本），不是 ip") >= 0 ? 'ok bad groupBy' : bad);
+}, ['ok app', 'ok driver', 'ok bad groupBy']);
+run('mt.conns injected', function () {
+  var md = function (app, drv, ver) { var x = { driver: { name: drv, version: ver } }; if (app) x.application = { name: app }; return x; };
+  var op = function (id, cl, app, extra) { return Object.assign({ connectionId: id, client: cl, appName: app, clientMetadata: md(app, app === 'old' ? 'MongoDB Internal Client' : 'nodejs', app === 'old' ? '4.4.30' : '6.12.0'), active: false }, extra || {}); };
+  var ops = [
+    op(1, '10.0.0.1:5001', 'api', { active: true, op: 'query', secs_running: 1, command: { find: 'o', filter: {} } }),
+    op(2, '10.0.0.1:5002', 'api', { active: true, op: 'insert', secs_running: 0, command: { insert: 'o' } }),
+    op(3, '10.0.0.2:5003', 'api', { active: true, op: 'command', secs_running: 30, command: { findAndModify: 'o', query: {} } }),
+    op(3, '10.0.0.2:5003', 'api', { active: false }),                                                                          // 同一个连接的第二条（事务）
+    op(4, '10.0.0.2:5004', 'api', { active: true, op: 'command', secs_running: 9, command: { hello: 1, maxAwaitTimeMS: 10000 } }),   // 心跳长轮询
+    op(5, '10.0.0.3:5005', 'report', { active: true, op: 'command', secs_running: 12, command: { aggregate: 'o', pipeline: [{ $match: {} }, { $out: 'x' }] } }),
+    op(6, '10.0.0.3:5006', 'report', { active: true, op: 'getmore', secs_running: 2, command: { getMore: 1, collection: 'o' } }),
+    op(7, '10.0.0.3:5007', 'report', { active: true, op: 'command', secs_running: 11, command: { aggregate: 'o', pipeline: [{ $group: { _id: 1 } }] } }),
+    op(8, '10.0.0.4:5008', 'old', { active: true, op: 'command', secs_running: 40, command: { createIndexes: 'o' } }),
+    op(9, '10.0.0.4:5009', 'old', { active: true, op: 'command', command: { aggregate: 1, pipeline: [{ $currentOp: {} }] } }),            // 别的监控工具的 $currentOp
+    { connectionId: 10, client: '10.0.0.5:5010', active: false },                                                                // 没有 appName、没有 clientMetadata
+    { desc: 'ReplWriterWorker', active: true, op: 'none' }                                                                       // 内部线程
+  ];
+  var cn = function (o) { return capOut(function () { mt.conns(Object.assign({ showCmd: false, table: true, _ops: ops, _conns: { current: 10, available: 90, totalCreated: 50 } }, o)); }); };
+  var c = cn({});
+  print(/(^|\n) *current: 10\n *available: 90\n *totalCreated: 50\n/.test(c) ? 'ok head' : c);
+  print(/\| 10\.0\.0\.1 \| +2 \| +2 \| +1 \| +1 \| +0 \| api +\|/.test(c) && /\| 10\.0\.0\.2 \| +2 \| +1 \| +0 \| +1 \| +1 \| api +\|/.test(c) &&
+    /\| 10\.0\.0\.3 \| +3 \| +3 \| +2 \| +1 \| +2 \| report +\|/.test(c) && /\| 10\.0\.0\.4 \| +2 \| +1 \| +0 \| +0 \| +1 \| old +\|/.test(c) && /\| 10\.0\.0\.5 \| +1 \| +0 \| +0 \| +0 \| +0 \| +\|/.test(c) &&
+    !/ReplWriterWorker/.test(c) && /5 rows in set/.test(c) ? 'ok client' : c);
+  var a = cn({ groupBy: 'app' });
+  print(/\| api +\| +4 \| +3 \| +1 \| +2 \| +1 \| +2 \| nodejs 6\.12\.0 +\|/.test(a) && /\| report +\| +3 \| +3 \| +2 \| +1 \| +2 \| +1 \| nodejs 6\.12\.0 +\|/.test(a) &&
+    /\| old +\| +2 \| +1 \| +0 \| +0 \| +1 \| +1 \| MongoDB Internal Client 4\.4\.30 \|/.test(a) && /\| （没有 appName） \| +1 \| +0 \|/.test(a) ? 'ok app' : a);
+  var d = cn({ groupBy: 'driver', longSecs: 10 });
+  print(/\| nodejs 6\.12\.0 +\| +7 \| +6 \| +3 \| +3 \| +3 \| api, report \|/.test(d) && /\| MongoDB Internal Client 4\.4\.30 \| +2 \| +1 \| +0 \| +0 \| +1 \| old +\|/.test(d) &&
+    /\| （没有 clientMetadata） +\| +1 \|/.test(d) ? 'ok driver' : d);
+  var l = cn({ groupBy: 'app', longSecs: 1 });
+  print(/\| api +\| +4 \| +3 \| +1 \| +2 \| +2 \|/.test(l) && /long 是已经运行 1 秒以上的（longSecs）/.test(l) ? 'ok longSecs' : l);
+}, ['ok head', 'ok client', 'ok app', 'ok driver', 'ok longSecs']);
 run('mt.oplog', function () { mt.oplog(); }, ['-- rs.printReplicationInfo()', 'maxLogical: ', 'usedLogical: ', 'fill: ', 'disk: ', 'firstEvent: ', 'window: ',
   'oplog 还没写满（用了 ', '不到 1 小时，估不出写满后能覆盖多久']);
 // Some servers (6.0.28 on GitHub's x86 runners) return hostInfo without `extra`, so maxOpenFiles is only expected when it is there.
