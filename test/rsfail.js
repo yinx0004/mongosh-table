@@ -31,8 +31,8 @@ function majWrite(ms) {
 if (MT_PHASE === 'all') {
   run('rsfail: all up', function () {
     var out = sim({ failures: 1 });
-    print(has(out, ['electionMajority: 3 / 4', 'writeMajority: 3 / 3', 'electable: 配置 2（' + H[0] + '、' + H[1] + '），现在 2（' + H[0] + '、' + H[1] + '）',
-      'tolerance: 配置：选举 1（Quorum 1、Electability 1）、majority 写入 0、数据副本 2；现在：同配置']));
+    print(has(out, ['electionMajority: 3 / 4', 'writeMajority: 3 / 3', 'electable: 配置：2（' + H[0] + '、' + H[1] + '）；现在：同配置',
+      'tolerance: 配置：选举还能挂 1 个（按票数 1、按候选人 1），majority 写入还能挂 0 个，数据副本还能挂 2 个；现在：同配置']));
     print(/DELAYED（要等 \S+-m4:27017，5s） \| 3（\+延迟 1） \| 1 \/ 0 \/ 2 \|/.test(rowOf(out, '现在')) ? 'now delayed' : rowOf(out, '现在'));
     print(/UNAVAILABLE（确认 2 \/ 3）/.test(rowOf(out, H[1] + ' 不可用')) ? 'm2 down unavailable' : out);
     print(/DELAYED/.test(rowOf(out, H[2] + '（仲裁） 不可用')) ? 'arbiter down delayed' : out);
@@ -43,8 +43,8 @@ if (MT_PHASE === 'all') {
 
 if (MT_PHASE === 'm2') {
   run('rsfail: m2 down', function () {
-    print(has(sim(), ['electable: 配置 2（' + H[0] + '、' + H[1] + '），现在 1（' + H[0] + '）',
-      '现在：选举 0（Quorum 0、Electability 0）、majority 写入 UNAVAILABLE（确认 2 / 3）、数据副本 1']));
+    print(has(sim(), ['electable: 配置：2（' + H[0] + '、' + H[1] + '）；现在：1（' + H[0] + '）',
+      '现在：选举还能挂 0 个（按票数 0、按候选人 0），majority 写入 UNAVAILABLE（确认 2 / 3），数据副本还能挂 1 个']));
   }, ['ok']);
   // UNAVAILABLE 和实际一致：等满 wtimeout 也等不到确认
   run('rsfail: m2 down, majority write', function () { print(majWrite(8000)); }, ['WriteConcernFailed']);
@@ -53,7 +53,7 @@ if (MT_PHASE === 'm2') {
 if (MT_PHASE === 'm2m4') {
   run('rsfail: m2 and m4 down', function () {
     var out = sim();
-    print(has(out, ['seenFrom: ' + H[0] + ' (SECONDARY)', '现在：选举 UNAVAILABLE（能投票的 2 个，要 3）、majority 写入 UNAVAILABLE（没有主节点）']));
+    print(has(out, ['seenFrom: ' + H[0] + ' (SECONDARY)', '现在：选举 UNAVAILABLE（能投票的 2 个，要 3），majority 写入 UNAVAILABLE（没有主节点）']));
     print(rs.status().members.some(function (m) { return m.stateStr === 'PRIMARY'; }) ? 'a primary' : 'no primary');
   }, ['ok', 'no primary']);
 }

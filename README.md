@@ -2228,8 +2228,8 @@ mt.rsconf({cols: 'host,priority,votes'})               // 成员表只看某几�
 | 表头 | set、version、term（4.4 起）、chainingAllowed、选举和心跳的超时、`majorityJournalDefault`（即 `writeConcernMajorityJournalDefault`）、自定义的写关注模式、默认读写关注（4.4 起，括号里是来源：`implicit` 隐含的默认值，`global` 用 setDefaultRWConcern 设过） |
 | `electionMajority` | 选主要几票 / 有投票权的成员数 |
 | `writeMajority` | `w: 'majority'` 的写入要几个确认 / 有投票权的数据节点数（不算仲裁节点）。要几个 = 投票多数和有投票权的数据节点数里小的那个，和服务端 `rs.status()` 的 `writeMajorityCount` 一样 |
-| `electable` | 配置上可当选（priority > 0）的成员，和现在合格的候选人（在线、PRIMARY / SECONDARY） |
-| `tolerance` | 配置（假设都正常）和现在各一份：选举（Quorum 能投票的够不够、Electability 有没有候选人）、majority 写入、数据副本各还能再坏几个；现在就不满足时写 UNAVAILABLE 和原因 |
+| `electable` | 配置上可当选（priority > 0）的成员，和现在合格的候选人（在线、PRIMARY / SECONDARY）；现在和配置一样时写“同配置”；成员多或地址很长（如 IPv6）时只写个数 |
+| `tolerance` | 再坏几个成员还行：配置（假设都正常）和现在各一份。选举还能挂几个，括号里分开写按票数（能投票的够不够多数）、按候选人（还有没有能当选的）各能挂几个，取小的；majority 写入、数据副本各还能挂几个。现在就不满足时写 UNAVAILABLE 和原因 |
 | `id` / `host` | 成员编号、地址 |
 | `state` | 现在的状态（来自 `rs.status()`） |
 | `priority` / `votes` | 选举优先级、有没有投票权 |
@@ -2252,8 +2252,8 @@ heartbeatIntervalMillis: 2000
      defaultReadConcern: {level: local} (implicit)
        electionMajority: 3 / 4
           writeMajority: 3 / 3
-              electable: 配置 2（db1:27017、db2:27017），现在 2（db1:27017、db2:27017）
-              tolerance: 配置：选举 1（Quorum 1、Electability 1）、majority 写入 0、数据副本 1；现在：同配置
+              electable: 配置：2（db1:27017、db2:27017）；现在：同配置
+              tolerance: 配置：选举还能挂 1 个（按票数 1、按候选人 1），majority 写入还能挂 0 个，数据副本还能挂 1 个；现在：同配置
 +----+-----------+-----------+----------+-------+---------+--------+-------+--------------+
 | id | host      | state     | priority | votes | arbiter | hidden | delay | tags         |
 +----+-----------+-----------+----------+-------+---------+--------+-------+--------------+
