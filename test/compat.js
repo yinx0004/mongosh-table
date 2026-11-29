@@ -315,27 +315,28 @@ run('mt.waits injected', function () {
   print(/\| flowControl +\| acquire +\| +\| +400 \| +\| isLagged, 300\/s +\|/.test(out) && /\| writeConflict \| writeConflicts +\| +20 \| +\|/.test(out) ? 'ok flow conflicts' : out);
   print(/\| cache +\| appEvict +\| +300 \| +150 \| +0\.5 \|/.test(out) && /\| cache +\| waitForCache +\| +\| +900 \|/.test(out) && /\| cache +\| timedOutForCache +\| +2 \|/.test(out) &&
     /\| disk +\| appRead +\| +1000 \| +50 \| +0\.05 \|/.test(out) && !/appWrite/.test(out) && /\| wtLock +\| schema +\| +\| +20 \|/.test(out) && !/dhandle/.test(out) ? 'ok cache disk' : out);
-  print(['注意：write 票据现在全用完了', '注意：flow control 正在限流（isLagged）', '注意：缓存用了 96.0%', '注意：脏数据占缓存的 25.0%', '注意：有操作等缓存空间等到了超时'].every(function (x) { return out.indexOf(x) >= 0; }) &&
+  print(['注意：avgMs = waitMs ÷ waits，是按这段时间的增量估算的', '注意：write 票据现在全用完了', '注意：flow control 正在限流（isLagged）', '注意：缓存用了 96.0%', '注意：脏数据占缓存的 25.0%', '注意：有操作等缓存空间等到了超时'].every(function (x) { return out.indexOf(x) >= 0; }) &&
     out.indexOf('7.0 之前没有票据') < 0 ? 'ok notes' : out);
   // 8.0：票据在 queues.execution，normalPriority 和 exempt 相加；驱逐的时间在 cache 里，页数是尝试 - 失败
   var v8 = function (k) {
     return ss(k, function (d) {
       delete d.wiredTiger.concurrentTransactions; delete d.wiredTiger['thread-yield']['application thread time evicting (usecs)']; delete d.wiredTiger.cache['pages evicted by application threads'];
-      var grp = function (n, us, ql) { return { addedToQueue: n * k, totalTimeQueuedMicros: us * k, queueLength: ql }; };
+      // 次数用排完队的 removedFromQueue（时间在排完队时才记），不用开始排队的 addedToQueue
+      var grp = function (n, us, ql) { return { addedToQueue: n * k, removedFromQueue: (n - n / 5) * k, totalTimeQueuedMicros: us * k, queueLength: ql }; };
       d.queues = { execution: { write: { out: 3, available: 7, totalTickets: 10, normalPriority: grp(10, 1e5, 2), exempt: grp(5, 5e4, 1) }, read: { out: 0, available: 10, totalTickets: 10, normalPriority: grp(0, 0, 0), exempt: grp(0, 0, 0) } } };
       Object.assign(d.wiredTiger.cache, { 'application thread time evicting (usecs)': 8e4 * k, 'page evict attempts by application threads': 100 * k, 'page evict failures by application threads': 20 * k });
       return d;
     });
   };
   var e8 = capOut(function () { mt.waits({ showCmd: false, table: true, cols: cols, _samples: [v8(0), v8(1)], _ops: [] }); });
-  print(/\| ticket +\| write +\| +15 \| +150 \| +10 \| 3 \/ 10, queue 3 \|/.test(e8) && /\| cache +\| appEvict +\| +80 \| +80 \| +1 \|/.test(e8) && e8.indexOf('票据现在全用完了') < 0 ? 'ok 8.0' : e8);
+  print(/\| ticket +\| write +\| +12 \| +150 \| +12\.5 \| 3 \/ 10, queue 3 \|/.test(e8) && /\| cache +\| appEvict +\| +80 \| +80 \| +1 \|/.test(e8) && e8.indexOf('票据现在全用完了') < 0 ? 'ok 8.0' : e8);
   // 7.0 之前：票据只有现在用了几个；没有 flow control（4.2 之前）
   var old = function (k) { return ss(k, function (d) { d.wiredTiger.concurrentTransactions = { write: { out: 2, available: 126, totalTickets: 128 }, read: { out: 0, available: 128, totalTickets: 128 } }; delete d.flowControl; return d; }); };
   var eo = capOut(function () { mt.waits({ showCmd: false, table: true, cols: cols, _samples: [old(0), old(1)], _ops: ops }); });
   print(/\| ticket +\| write +\| +\| +\| +\| 2 \/ 128 \|/.test(eo) && !/flowControl|waitingForFlowControl/.test(eo) && eo.indexOf('注意：7.0 之前没有票据排队的次数和时间') >= 0 ? 'ok old' : eo);
   // 只取一次：累计值，没有 /s
   var tot = capOut(function () { mt.waits({ showCmd: false, table: true, _samples: [ss(1)], _ops: [] }); });
-  print(/\| kind +\| item +\| waits \| waitMs \| avgMs \| now/.test(tot) && /\| lock +\| Global +\| +32 \| +3500 \| 109\.4 \|/.test(tot) && /\| lock +\| oplog +\| +3 \| +1 \|/.test(tot) ? 'ok totals' : tot);
+  print(/\| kind +\| item +\| waits \| waitMs \| avgMs \| now/.test(tot) && /\| lock +\| Global +\| +32 \| +3500 \| 109\.4 \|/.test(tot) && /\| lock +\| oplog +\| +3 \| +1 \|/.test(tot) && tot.indexOf('avgMs = waitMs') < 0 ? 'ok totals' : tot);
 }, ['ok head', 'ok locks', 'ok tickets', 'ok flow conflicts', 'ok cache disk', 'ok notes', 'ok 8.0', 'ok old', 'ok totals']);
 // mt.txns：4.0 起才有事务；开一个不提交的事务
 var TXN = (function () { var v = db.version().split('.'); return Number(v[0]) >= 4; })();
