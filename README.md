@@ -409,12 +409,12 @@ true
 +-------------------------------+---------------------------------------+--------------------------------------------------------------+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+
 | command                       | cost                                  | mysql                                                        | description                                                                                                                                                                                                                        |
 +-------------------------------+---------------------------------------+--------------------------------------------------------------+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+
-| mt.repl()                     | L2                                    | SHOW SLAVE STATUS                                            | 副本集成员状态、复制延迟（秒）、同步源                                                                                                                                                                                             |
+| mt.repl({interval})           | L2                                    | SHOW SLAVE STATUS                                            | 副本集成员状态、复制延迟（秒）、同步源、按实际同步源算的 oplog 余量；interval ≥ 5 时看延迟在变大还是变小                                                                                                                           |
 | mt.rsconf({failures, remove}) | L1                                    | SHOW SLAVE HOSTS                                             | 副本集配置（rs.conf()）：每个成员的优先级、投票、隐藏、延迟、标签和现在的状态，选举设置、默认读写关注，选举 / majority 写入 / 数据副本各能容忍几个；failures、unavailable、remove、domain 模拟成员或机房不可用、移除成员以后会怎样 |
 | mt.elections({history})       | L2 (history L3, history, hours: 0 L4) | MHA / orchestrator failover history                          | 选举：谁什么时候当的主、为什么、多久后可写，启动以来按原因分的选举次数；history: true 看 oplog 里的换主历史                                                                                                                        |
 | mt.concern()                  | L2                                    | SHOW VARIABLES LIKE 'rpl_semi_sync%' / transaction_isolation | 读写关注的各层：服务端默认（来源）、写关注模式、当前连接的设置、各级别的使用次数（写关注要启动参数打开）、正在执行的操作带的读写关注                                                                                               |
 | mt.flow({interval})           | L2                                    | Group Replication flow control                               | flow control：是否开着、是否正在限流、多数派落后多少、等了多久（每秒）、进入过几次限流；各成员落后多少；被拖住的操作和等待次数                                                                                                     |
-| mt.initialSync({all})         | L2                                    | CLONE plugin progress (clone_status)                         | 初始同步的进度：同步源、阶段、已复制多少、剩余估算（4.2 起）、oplog 起止和缓冲、应用了多少、失败和重试；各库、正在复制的集合；all 列出所有集合                                                                                     |
+| mt.initialSync({interval})    | L2                                    | CLONE plugin progress (clone_status)                         | 初始同步的进度：同步源、阶段、已复制多少、剩余估算（4.2 起）、oplog 起止和缓冲、应用了多少、失败和重试；各库、正在复制的集合；all 列出所有集合；同步中的成员上还有磁盘用量，interval 看磁盘能撑多久、有没有进展                    |
 | mt.oplog()                    | L2                                    | SHOW BINARY LOGS                                             | oplog 大小和能覆盖多长时间                                                                                                                                                                                                         |
 | mt.shards('db')               | L3 ('db' L2)                          | sh.status()                                                  | 分片集群（要连 mongos）：均衡器、各分片的排空、区域、块数、数据量、哪些库的主分片，各分片集合的分片键和块分布；可传 'db' 只看一个库的集合                                                                                          |
 | mt.balancer('ns', {hours, n}) | L2                                    | sh.status() migration results                                | 均衡器和最近的块迁移：每次迁移的集合、从哪到哪、范围、文档数、耗时、结果，正在进行的迁移，均衡轮次；hours 看多久（默认 24），n 最多几条，ns 库或集合；要连 mongos                                                                  |
@@ -2112,10 +2112,11 @@ lifetimeLimit: 1m 0s
 
 ### mt.repl()：副本集状态
 
-相当于 `SHOW SLAVE STATUS`。上面是各成员的状态（`rs.status()`），下面是连的这个节点的复制链路：从节点上看拉取、回放、中间的 buffer 各是多快，判断延迟卡在哪一段。只能在副本集成员上执行。
+相当于 `SHOW SLAVE STATUS`。上面是各成员的状态（`rs.status()`），下面是连的这个节点的复制链路：从节点上看拉取、回放、中间的 buffer 各是多快，判断延迟卡在哪一段。`interval` ≥ 5 时再看各成员的延迟在变大还是变小。只能在副本集成员上执行。
 
 ```js
 mt.repl()                  // 成员状态，加上这个节点的复制链路（从节点上间隔 1 秒采样两次）
+mt.repl({interval: 10})    // 再看延迟的趋势：隔 10 秒再取一次 rs.status()（至少 5 秒）
 mt.repl({interval: 0})     // 复制链路用启动以来的累计值，不等
 ```
 
@@ -2130,51 +2131,82 @@ mt.repl({interval: 0})     // 复制链路用启动以来的累计值，不等
 | `pingMs` | 心跳往返时间 |
 | `lastHeartbeat` | 最后一次收到心跳的时间 |
 | `self` | `*` 是当前连接的成员 |
+| `margin` | 余量：成员的位置比它的同步源 oplog 最早一条新多少。只能读这个节点自己的 oplog，所以只算同步源是这个节点的成员；括号里是按哪个位置算的：`written`（8.0 起已写进成员自己 oplog 的位置）或 `applied`（回放位置，保守） |
+| `lagChange/s` / `trend` / `catchUpIn` | `interval` ≥ 5 时：每秒延迟变化多少；`CATCHING_UP` 在追、`STABLE` 持平（1 秒以内）、`FALLING_BEHIND` 越落越多、`UNKNOWN` 这次判断不了；追上还要多久（估算） |
+| `targetDelay` / `excessLag` / `marginChange/s` | 延迟成员配置的延迟和超出的部分（趋势按它算）；两次采样间余量的变化，只是观察到的，不预测多久用完 |
 
 复制链路（连的这个节点）：
 
 | 字段 | 说明 |
 |---|---|
 | `majorityLagSecs` | 主节点上：最新的写入比多数派提交点新多少秒，也就是 `w: 'majority'` 的写入要等多久 |
-| `oplogWindow` / `maxLagSecs` / `margin` | 这个节点的 oplog 能覆盖多久、成员里最大的延迟、还剩多少余量：延迟超过窗口就会掉出去，只能重新初始同步 |
+| `oplogWindow` / `maxLagSecs` / `margin` | 这个节点的 oplog 能覆盖多久、成员里最大的延迟；`margin` 是从这个节点同步的成员里最小的余量，括号里写是谁、算了几个、几个的同步源在别的节点 |
 | `fetchedOps` / `fetched` / `getMores` / `getMoreAvgMs` | 从节点：每秒从同步源拉了多少条、多少字节、几次 getMore，平均每次多久（getMore 会等新数据，空闲时也会长） |
 | `appliedOps` / `applyBatches` / `applyBatchAvgMs` | 从节点：每秒回放了多少条、几批，平均每批多久 |
 | `buffer` / `bufferGrowth/s` | 从节点：拉下来还没回放的有几条、多大、上限多少（8.0 起分成 `writeBuffer`、`applyBuffer` 两段），每秒增加几条 |
 
-下面是 MongoDB 7.0 上一个三成员的副本集：主节点一直在写，`db3` 被 `fsyncLock` 了。连在 `db3` 上看：它落后了 26 秒，拉取照常（每秒 200 多条），回放是 0，buffer 每秒多 200 多条，所以瓶颈在 `db3` 自己的回放，不在网络。（这个副本集刚建，oplog 窗口只有一两分钟。）
+下面是 MongoDB 7.0 上一个三成员的副本集：主节点一直在写，`db3` 被 `fsyncLock` 了。连在 `db3` 上看：它落后了 35 秒，拉取照常（每秒约 150 条），回放是 0，buffer 每秒多约 150 条，所以瓶颈在 `db3` 自己的回放，不在网络。`db3` 不是谁的同步源，所以这里没有余量。（这个副本集刚建，oplog 窗口只有十几秒。）
 
 ```
 > mt.repl()
 -- rs.status(); local.oplog.rs first / last; db.serverStatus().metrics.repl，间隔 1 秒采样两次，带 /s 的是每秒的量
  set: rs0
-date: 2026-11-28 17:14:33.404
+date: 2026-11-29 17:43:52.941
 +-----------+-----------+--------+---------+---------------------+------------+--------+-------------------------+------+
 | name      | state     | health | lagSecs | optime              | syncSource | pingMs | lastHeartbeat           | self |
 +-----------+-----------+--------+---------+---------------------+------------+--------+-------------------------+------+
-| db1:27017 | PRIMARY   |      1 |       0 | 2026-11-28 17:14:32 |            |      0 | 2026-11-28 17:14:32.875 |      |
-| db2:27017 | SECONDARY |      1 |       0 | 2026-11-28 17:14:32 | db1:27017  |      0 | 2026-11-28 17:14:32.875 |      |
-| db3:27017 | SECONDARY |      1 |      26 | 2026-11-28 17:14:06 | db1:27017  |        |                         | *    |
+| db1:27017 | PRIMARY   |      1 |       0 | 2026-11-29 17:43:52 |            |      0 | 2026-11-29 17:43:52.815 |      |
+| db2:27017 | SECONDARY |      1 |       0 | 2026-11-29 17:43:52 | db1:27017  |      0 | 2026-11-29 17:43:52.815 |      |
+| db3:27017 | SECONDARY |      1 |      35 | 2026-11-29 17:43:17 | db1:27017  |        |                         | *    |
 +-----------+-----------+--------+---------+---------------------+------------+--------+-------------------------+------+
 3 rows in set
 
 ── 复制链路（连的这个节点） ──
          state: SECONDARY
-   oplogWindow: 1m 44s
-    maxLagSecs: 26
-        margin: 1m 18s
-  fetchedOps/s: 216.2
-     fetched/s: 134.7 KB
-    getMores/s: 432.4
-  getMoreAvgMs: 1.74
+   oplogWindow: 17s
+    maxLagSecs: 35
+  fetchedOps/s: 146.9
+     fetched/s: 119.9 KB
+    getMores/s: 158.7
+  getMoreAvgMs: 5.72
   appliedOps/s: 0
 applyBatches/s: 0
-        buffer: 5919 ops, 3.6 MB / 256.0 MB (1.4%)
-bufferGrowth/s: 216.2
-注意：回放跟不上拉取：buffer 每秒多 216.2 条。瓶颈在这个节点的回放（锁如 fsyncLock、磁盘、索引多、大事务），不在网络
+        buffer: 6291 ops, 5.0 MB / 256.0 MB (2.0%)
+bufferGrowth/s: 146.9
+注意：回放跟不上拉取：buffer 每秒多 146.9 条。瓶颈在这个节点的回放（锁如 fsyncLock、磁盘、索引多、大事务），不在网络
+注意：这些成员的同步源不是这个节点，余量要到同步源上执行 mt.repl() 看：db2:27017 ← db1:27017
+```
+
+在主节点上加 `interval: 10`：`db3` 的延迟每秒涨 1 秒（`FALLING_BEHIND`），余量只剩 17 秒；`db2` 持平。两个从节点都从 `db1` 同步，所以都能算余量：
+
+```
+> mt.repl({interval: 10})
+-- rs.status(); local.oplog.rs first / last; db.serverStatus().metrics.repl; rs.conf()，间隔 10 秒采样两次，带 /s 的是每秒的量
+ set: rs0
+date: 2026-11-29 17:44:13.098
++-----------+-----------+---------+------------+------+------------------+-------------+----------------+----------------+
+| name      | state     | lagSecs | syncSource | self | margin           | lagChange/s | trend          | marginChange/s |
++-----------+-----------+---------+------------+------+------------------+-------------+----------------+----------------+
+| db1:27017 | PRIMARY   |       0 |            | *    |                  |             |                |                |
+| db2:27017 | SECONDARY |       1 | db1:27017  |      | 1m 12s (applied) |           0 | STABLE         |              1 |
+| db3:27017 | SECONDARY |      56 | db1:27017  |      | 17s (applied)    |           1 | FALLING_BEHIND |              0 |
++-----------+-----------+---------+------------+------+------------------+-------------+----------------+----------------+
+3 rows in set
+
+── 复制链路（连的这个节点） ──
+          state: PRIMARY
+majorityLagSecs: 0
+    oplogWindow: 1m 3s
+     maxLagSecs: 56
+         margin: 17s（db3:27017；算了 2 个从这个节点同步的成员，0 个的同步源在别的节点）
+注意：延迟只精确到秒：lagChange/s 按这 10 秒算，变化在 1 秒以内算 STABLE；延迟成员按 excessLag（延迟 − targetDelay）算
+注意：这是主节点：拉取、回放、buffer 在从节点上，连从节点执行 mt.repl() 看
 ```
 
 - 从节点上按拉取、回放、buffer 判断延迟卡在哪一段，各给一行提示：buffer 在涨（回放跟不上拉取，瓶颈在这个节点的回放：锁、磁盘、索引多、大事务）；buffer 里有东西却一条也没回放、也不涨（这个节点卡住了，比如 `fsyncLock`；实测 8.0 上这时拉取也会停）；落后 10 秒以上 buffer 却是空的（拉取跟不上：网络或同步源的负载）；没有同步源；buffer 用了 80% 以上（满了会暂停拉取）。
-- 最慢的成员落后 1 分钟以上、超过 oplog 窗口的一半时提示。窗口按连的这个节点的 oplog 算，同步源的可能不一样，要精确就在同步源上看 `mt.oplog()`。
+- 延迟趋势：`optimeDate` 只精确到秒，所以 `interval` 至少 5 秒才算（建议 10），变化在 1 秒以内算 `STABLE`。远端成员的位置来自心跳，两次之间心跳没更新、状态或同步源变了、重启了、换主或 term 变了、位置倒退了，写 `UNKNOWN`。延迟成员按 `excessLag`（延迟 − 配置的延迟）算，追到配置的延迟就算追上。`catchUpIn` 假设主节点的写入量不变；主节点这段时间没写入时另有提示。采样时没指定 `cols` / `exclude` 就不列 `health`、`optime`、`pingMs`、`lastHeartbeat`，免得表格太宽。
+- 余量按实际同步源算：同步源在别的节点的成员不算，提示到同步源上看。不预测多久会掉出窗口：窗口的起点移动多快取决于写入量，延迟变大不等于余量变小（上面 `db2` 的延迟没变，余量还在涨）。余量不到窗口的一半、而且落后 1 分钟以上时提示。
+- 要不要重新初始同步不靠推算：成员是 `RECOVERING`、心跳消息里报 too stale 时，原样引用。
 - 回放的条数用 `apply.batchSize`：各版本都和拉取的条数对得上（实测 8.0 的 `apply.ops` 是它的两倍）。
 - 主节点上没有拉取和回放，只给多数派提交点和 oplog 余量，并提示连从节点看。
 
@@ -2492,8 +2524,9 @@ laggedCount: 1
 新成员加入、或者成员数据删了重新同步时，要先把数据整个复制一遍（初始同步），这期间状态是 STARTUP2。STARTUP2 很久不结束、磁盘一直在涨时，用它看同步到哪了。类似 MySQL CLONE 插件的进度（`performance_schema.clone_status`）。
 
 ```js
-mt.initialSync()               // 连到正在同步的成员上执行
-mt.initialSync({all: true})    // 列出所有集合，不只是正在复制的
+mt.initialSync()                 // 连到正在同步的成员上执行
+mt.initialSync({interval: 10})   // 再采样 10 秒：磁盘、缓冲、复制、回放的速度，磁盘还能撑多久，有没有进展
+mt.initialSync({all: true})      // 列出所有集合，不只是正在复制的
 ```
 
 要连到正在同步的那个成员上（`mongosh "mongodb://主机:端口/?directConnection=true"`）。在其他成员上执行时，只列出谁在初始同步。
@@ -2505,56 +2538,69 @@ mt.initialSync({all: true})    // 列出所有集合，不只是正在复制的
 | `copied` / `remaining` | 已复制 / 总数据量，以及剩余时间的估算（4.2 起） |
 | `databases` / `collections` | 已复制完的库和集合 / 总数 |
 | `oplogStart` / `oplogEnd` / `appliedOps` | 复制期间要补的 oplog 从哪到哪，已经应用了多少条 |
-| `oplogBuffer` | `local.temp_oplog_buffer` 里还没应用的 oplog：复制期间同步源上的写入先存在这里 |
+| `oplogBuffer` | `local.temp_oplog_buffer` 里还没应用的 oplog：复制期间同步源上的写入先存在这里；大小是逻辑大小，括号里是磁盘上的 |
+| `disk` | 这个节点自己在初始同步时：`local` 所在文件系统的已用 / 总量（`dbStats` 的 `fsUsedSize` / `fsTotalSize`；STARTUP2 上只有 `local` 能执行 `dbStats`） |
+| `diskGrowth/s` / `bufferGrowth/s` / `copied/s` / `appliedOps/s` | `interval` 时：文件系统、oplog 缓冲每秒涨多少，每秒复制多少（4.4 起是字节，之前是文档数 `copiedDocs/s`），每秒应用多少条 oplog |
+| `diskRunway` / `progress` | 按这段时间的增长，磁盘还能撑多久（估算）；`progress` 是 `progressing`、`NO_PROGRESS_OBSERVED`（这段时间没看到进展）或 `PHASE_CHANGED`（换了阶段，不判断） |
 | `failedAttempts` | 这次初始同步已经失败的次数 / 最多允许的次数 |
 | `unreachable` | 连不上同步源的时间（4.4 起） |
 | `sinceStartup` | 这个节点启动以来完成了几次初始同步、失败了几次尝试、几次整体失败 |
 | 各库 / 正在复制的集合 | 状态、集合数、文档数、数据量（4.2 起）、百分比、用了几秒 |
 | 之前的尝试 | 每次尝试用了几秒、结果（失败的原因）、同步源 |
 
-下面是 MongoDB 7.0 上新成员 `db2` 从 `db1` 初始同步，复制到 `shop.orders` 一半时（用 failpoint 停在这一步）。`db1` 上一直有写入，它们先攒在 oplog 缓冲里，几秒内就有了 10 万条：
+下面是 MongoDB 7.0 上新成员 `db4` 初始同步，复制到 `shop.c2` 时（用 failpoint 停在这一步），带 `interval: 10`。主节点一直有写入，它们先攒在 oplog 缓冲里（每秒约 150 KB）；这 10 秒复制量没动，所以是 `NO_PROGRESS_OBSERVED`：
 
 ```
-> mt.initialSync()
--- db.adminCommand({replSetGetStatus: 1, initialSync: 1}).initialSyncStatus; serverStatus().metrics.repl.initialSync; local.temp_oplog_buffer
+> mt.initialSync({interval: 10})
+-- db.adminCommand({replSetGetStatus: 1, initialSync: 1}).initialSyncStatus; serverStatus().metrics.repl.initialSync; local.temp_oplog_buffer; local dbStats，间隔 10 秒采样两次，带 /s 的是每秒的量
          state: STARTUP2
-         phase: 复制数据：shop.orders
-    syncSource: db1:27017
+         phase: 复制数据：shop.c2
+    syncSource: db3:27017
         method: logical
-       started: 2026-11-24 16:21:41.912
-       elapsed: 27s
-        copied: 194.2 MB / 258.3 MB (75.2%)
-     remaining: ~9s
+       started: 2026-11-29 17:44:44.558
+       elapsed: 15s
+        copied: 24.4 MB / 86.5 MB (28.2%)
+     remaining: ~37s
      databases: 3 / 4
-   collections: 15 / 16
-    oplogStart: 2026-11-24 16:21:42
+   collections: 13 / 17
+    oplogStart: 2026-11-29 17:44:44
     appliedOps: 0
-   oplogBuffer: 95327 ops, 32.8 MB
+   oplogBuffer: 2529 ops, 2.1 MB（磁盘上 168.0 KB）
 failedAttempts: 0 / 10
   sinceStartup: completed 0, failedAttempts 0, failures 0
+          disk: 已用 35.0 GB / 82.1 GB（42.6%），local 所在的文件系统
+  diskGrowth/s: 0 B
+bufferGrowth/s: 147.0 KB
+      copied/s: 0 B
+  appliedOps/s: 0
+      progress: NO_PROGRESS_OBSERVED
 
 ── 各库 ──
-+--------+---------+-------------+---------------------+------+
-| db     | status  | collections | size                | secs |
-+--------+---------+-------------+---------------------+------+
-| admin  | done    | 2 / 2       |       229 B / 229 B |    0 |
-| config | done    | 10 / 10     |       332 B / 332 B |    0 |
-| crm    | done    | 1 / 1       |   20.3 MB / 20.3 MB |    0 |
-| shop   | copying | 2 / 3       | 173.9 MB / 238.0 MB |   25 |
-+--------+---------+-------------+---------------------+------+
++--------+---------+-------------+-------------------+------+
+| db     | status  | collections | size              | secs |
++--------+---------+-------------+-------------------+------+
+| admin  | done    | 2 / 2       |     229 B / 229 B |    0 |
+| app    | done    | 1 / 1       |   8.4 MB / 8.4 MB |    0 |
+| config | done    | 10 / 10     |     332 B / 332 B |    0 |
+| shop   | copying | 0 / 4       | 16.0 MB / 19.5 MB |   14 |
++--------+---------+-------------+-------------------+------+
 4 rows in set
 
 ── 正在复制的集合 ──
-+-------------+---------+-----------------+---------------------+-------+---------+------+
-| ns          | status  | docs            | size                | pct   | indexes | secs |
-+-------------+---------+-----------------+---------------------+-------+---------+------+
-| shop.orders | copying | 138217 / 200000 | 143.3 MB / 207.4 MB | 69.1% |       3 |   25 |
-+-------------+---------+-----------------+---------------------+-------+---------+------+
++---------+---------+---------------+-------------------+-------+---------+------+
+| ns      | status  | docs          | size              | pct   | indexes | secs |
++---------+---------+---------------+-------------------+-------+---------+------+
+| shop.c2 | copying | 16384 / 20000 | 16.0 MB / 19.5 MB | 81.9% |       1 |   14 |
++---------+---------+---------------+-------------------+-------+---------+------+
 1 row in set
+注意：NO_PROGRESS_OBSERVED：这 10 秒里没看到进展（复制阶段复制量没变，或者回放阶段缓冲里有数据却一条也没回放）。只说明观察的这段时间，不等于卡死；拉长 interval 再看，同时看同步源和这台机器的负载
+注意：diskGrowth 是整个文件系统的增长，同一个文件系统上别的写入（日志、别的进程）也算在里面
 ```
 
 - STARTUP2 很久不结束：先看 `phase` 和正在复制的集合；`failedAttempts` 在涨说明在反复失败重来，原因在“之前的尝试”里。
 - 磁盘一直涨：除了复制的数据本身，复制期间同步源上的写入都先存在 `local.temp_oplog_buffer`，等数据复制完才应用；写入多、复制慢时它会越来越大，超过 1 GB 会提示。
+- 磁盘会不会撑不到同步完成：用 `interval: 10`。按这段时间的增长不到 1 小时就会用完时提示（工具阈值，所有版本）；服务端给了预计完成时间（4.4 起）而磁盘会比它先用完时也提示；两者都是估算。已经用了 90% 以上另外提示。`disk` 是 `local` 所在的文件系统，`directoryPerDB`、`directoryForIndexes` 等配置可能让数据在别的文件系统上（这时另有提示）；`diskGrowth` 包括同一文件系统上别的写入。
+- `NO_PROGRESS_OBSERVED` 只说明观察的这段时间：复制阶段复制量没变，或者回放阶段缓冲里有数据却一条也没回放；不等于卡死。采样期间换了阶段写 `PHASE_CHANGED`，不判断；重试了、不再同步、文件系统大小变了，相应的速度不算。
 - 3.6 同步完后 `initialSyncStatus` 还保留着，显示为“已完成”；4.2 起完成后就没有了，只剩 `sinceStartup` 的计数。
 - 这些情况会在最后提示：已经失败过（列出最近一次的原因）；同步源现在连不上；oplog 缓冲超过 1 GB；其他成员正在初始同步。
 

@@ -406,12 +406,12 @@ mt.config({tz: '+08:00', limit: 100})        // change them for this session
 +-------------------------------+---------------------------------------+--------------------------------------------------------------+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+
 | command                       | cost                                  | mysql                                                        | description                                                                                                                                                                                                                                                                                                                              |
 +-------------------------------+---------------------------------------+--------------------------------------------------------------+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+
-| mt.repl()                     | L2                                    | SHOW SLAVE STATUS                                            | Replica set members, replication lag (seconds), sync source                                                                                                                                                                                                                                                                              |
+| mt.repl({interval})           | L2                                    | SHOW SLAVE STATUS                                            | Replica set members, replication lag (seconds), sync source, oplog margin against the actual sync source; from interval 5, whether lag grows or shrinks                                                                                                                                                                                  |
 | mt.rsconf({failures, remove}) | L1                                    | SHOW SLAVE HOSTS                                             | Replica set configuration (rs.conf()): each member's priority, votes, hidden, delay, tags and current state, election settings, default read/write concern, and how many failures elections / majority writes / data copies tolerate; failures, unavailable, remove and domain simulate members or a site going down, or members removed |
 | mt.elections({history})       | L2 (history L3, history, hours: 0 L4) | MHA / orchestrator failover history                          | Elections: who became primary when, why, and how soon writes were possible, plus elections by cause since startup; history: true for the primary changes in the oplog                                                                                                                                                                    |
 | mt.concern()                  | L2                                    | SHOW VARIABLES LIKE 'rpl_semi_sync%' / transaction_isolation | Read and write concern at each level: server defaults (and where they come from), write concern modes, this connection, how often each level is used (write concerns need a startup option), running operations that set one                                                                                                             |
 | mt.flow({interval})           | L2                                    | Group Replication flow control                               | Flow control: on or off, throttling or not, majority lag, wait time (per second), times throttled; how far each member is behind; operations held up and how many times they waited                                                                                                                                                      |
-| mt.initialSync({all})         | L2                                    | CLONE plugin progress (clone_status)                         | Initial sync progress: sync source, phase, data copied, time left (4.2+), oplog start / end and buffer, ops applied, failures and retries; per database and the collections being copied; all = every collection                                                                                                                         |
+| mt.initialSync({interval})    | L2                                    | CLONE plugin progress (clone_status)                         | Initial sync progress: sync source, phase, data copied, time left (4.2+), oplog start / end and buffer, ops applied, failures and retries; per database and the collections being copied; all = every collection; on the syncing member also disk usage, and with interval how long the disk lasts and whether it progresses             |
 | mt.oplog()                    | L2                                    | SHOW BINARY LOGS                                             | Oplog size and how much time it covers                                                                                                                                                                                                                                                                                                   |
 | mt.shards('db')               | L3 ('db' L2)                          | sh.status()                                                  | Sharded cluster (on a mongos): balancer, each shard's draining state, zones, chunks, data size and the databases it is primary for, each sharded collection's key and chunk distribution; pass 'db' for one database's collections                                                                                                       |
 | mt.balancer('ns', {hours, n}) | L2                                    | sh.status() migration results                                | Balancer and recent chunk migrations: collection, from / to, range, documents, duration and result of each, migrations in progress, balancer rounds; hours = how far back (24 by default), n = max rows, ns = db or collection; needs a mongos                                                                                           |
@@ -2100,71 +2100,104 @@ lifetimeLimit: 1m 0s
 
 ### mt.repl(): replica set status
 
-Like `SHOW REPLICA STATUS`. The top part is the members' state (`rs.status()`); below it is the replication pipeline of the node you are connected to: on a secondary, how fast fetching, applying and the buffer in between are going, which tells where the lag sits. It only works on a replica set member.
+Like `SHOW REPLICA STATUS`. The top part is the members' state (`rs.status()`); below it is the replication pipeline of the node you are connected to: on a secondary, how fast fetching, applying and the buffer in between are going, which tells where the lag sits. With `interval` 5 or more it also shows whether each member's lag grows or shrinks. It only works on a replica set member.
 
 ```js
 mt.repl()                  // member state, plus this node's replication pipeline (sampled twice 1 s apart on a secondary)
+mt.repl({interval: 10})    // also the lag trend: rs.status() again 10 s later (at least 5)
 mt.repl({interval: 0})     // pipeline counts since startup, no waiting
 ```
 
 | Column | Meaning |
 |---|---|
-| `name` | Member address |
+| `name` | member address |
 | `state` | `PRIMARY`, `SECONDARY`, `ARBITER`, `RECOVERING`... |
-| `health` | 1 is up, 0 is unreachable |
-| `lagSecs` | Replication lag in seconds: the primary's optime minus this member's; without a primary, compared with the member with the latest optime |
-| `optime` | Time of the last operation this member applied |
-| `syncSource` | The member it syncs from |
-| `pingMs` | Heartbeat round-trip time |
-| `lastHeartbeat` | When the last heartbeat arrived |
+| `health` | 1 up, 0 unreachable |
+| `lagSecs` | replication lag in seconds: the primary's optime minus this member's; without a primary, compared with the member with the newest optime |
+| `optime` | time of the last operation this member applied |
+| `syncSource` | the member it syncs from |
+| `pingMs` | heartbeat round trip |
+| `lastHeartbeat` | when the last heartbeat arrived |
 | `self` | `*` marks the member you are connected to |
+| `margin` | how far the member's position is past the oldest entry of its sync source's oplog. Only this member's own oplog can be read, so it is worked out only for members syncing from it; in parentheses, the position used: `written` (8.0+, written to the member's own oplog) or `applied` (conservative) |
+| `lagChange/s` / `trend` / `catchUpIn` | from `interval` 5: lag change per second; `CATCHING_UP`, `STABLE` (within 1 second), `FALLING_BEHIND`, or `UNKNOWN` when it cannot be told this time; time until caught up (an estimate) |
+| `targetDelay` / `excessLag` / `marginChange/s` | a delayed member's configured delay and the lag beyond it (the trend uses that); margin change between the samples, observed only, with no prediction of when it runs out |
 
 Replication pipeline (the node you are connected to):
 
 | Field | Meaning |
 |---|---|
-| `majorityLagSecs` | On the primary: how many seconds the latest write is ahead of the majority commit point, that is, how long `w: 'majority'` writes wait |
-| `oplogWindow` / `maxLagSecs` / `margin` | How long this node's oplog covers, the largest lag among members, and what is left: a member that falls behind by more than the window drops off it and needs an initial sync |
-| `fetchedOps` / `fetched` / `getMores` / `getMoreAvgMs` | Secondary: entries, bytes and getMores fetched from the sync source per second, and the average time per getMore (getMore waits for new data, so it is long when idle) |
-| `appliedOps` / `applyBatches` / `applyBatchAvgMs` | Secondary: entries and batches applied per second, and the average time per batch |
-| `buffer` / `bufferGrowth/s` | Secondary: entries fetched but not yet applied, their size and the limit (from 8.0 split into `writeBuffer` and `applyBuffer`), and how many it grows per second |
+| `majorityLagSecs` | on the primary: how many seconds the latest write is ahead of the majority commit point, i.e. how long a `w: 'majority'` write waits |
+| `oplogWindow` / `maxLagSecs` / `margin` | how long this node's oplog covers, the largest lag among members; `margin` is the smallest margin among members syncing from this one, with who it is, how many were counted and how many sync from another member |
+| `fetchedOps` / `fetched` / `getMores` / `getMoreAvgMs` | secondary: entries, bytes and getMores fetched from the sync source per second, and the average getMore time (getMore waits for new data, so it is long when idle too) |
+| `appliedOps` / `applyBatches` / `applyBatchAvgMs` | secondary: entries and batches applied per second, and the average batch time |
+| `buffer` / `bufferGrowth/s` | secondary: entries fetched but not applied yet, their size and the limit (from 8.0 split into `writeBuffer` and `applyBuffer`), and how many it grows by per second |
 
-Below is a three-member replica set on MongoDB 7.0: the primary keeps writing and `db3` is under `fsyncLock`. Connected to `db3`: it is 34 seconds behind, fetching goes on (about 250 entries a second), applying is 0, and the buffer grows by about 250 a second, so the bottleneck is applying on `db3` itself, not the network. (The set was just created, so the oplog window is only a minute or two.)
+Below is a three-member replica set on MongoDB 7.0: the primary keeps writing and `db3` is under `fsyncLock`. Connected to `db3`: it is 35 seconds behind, fetching goes on (about 150 entries a second), applying is 0, and the buffer grows by about 150 a second, so the bottleneck is applying on `db3` itself, not the network. Nobody syncs from `db3`, so there is no margin here. (The set was just created, so the oplog window is only a few seconds.)
 
 ```
 > mt.repl()
 -- rs.status(); local.oplog.rs first / last; db.serverStatus().metrics.repl; sampled twice 1 s apart, /s values are per second
  set: rs0
-date: 2026-11-28 17:14:41.556
+date: 2026-11-29 17:44:22.815
 +-----------+-----------+--------+---------+---------------------+------------+--------+-------------------------+------+
 | name      | state     | health | lagSecs | optime              | syncSource | pingMs | lastHeartbeat           | self |
 +-----------+-----------+--------+---------+---------------------+------------+--------+-------------------------+------+
-| db1:27017 | PRIMARY   |      1 |       0 | 2026-11-28 17:14:40 |            |      0 | 2026-11-28 17:14:40.880 |      |
-| db2:27017 | SECONDARY |      1 |       0 | 2026-11-28 17:14:40 | db1:27017  |      0 | 2026-11-28 17:14:40.880 |      |
-| db3:27017 | SECONDARY |      1 |      34 | 2026-11-28 17:14:06 | db1:27017  |        |                         | *    |
+| db1:27017 | PRIMARY   |      1 |       0 | 2026-11-29 17:44:21 |            |      0 | 2026-11-29 17:44:21.342 |      |
+| db2:27017 | SECONDARY |      1 |       0 | 2026-11-29 17:44:21 | db1:27017  |      0 | 2026-11-29 17:44:21.342 |      |
+| db3:27017 | SECONDARY |      1 |      64 | 2026-11-29 17:43:17 | db1:27017  |        |                         | *    |
 +-----------+-----------+--------+---------+---------------------+------------+--------+-------------------------+------+
 3 rows in set
 
 ── replication pipeline (this node) ──
          state: SECONDARY
-   oplogWindow: 1m 44s
-    maxLagSecs: 34
-        margin: 1m 10s
-  fetchedOps/s: 249
-     fetched/s: 155.1 KB
-    getMores/s: 498
-  getMoreAvgMs: 1.43
+   oplogWindow: 17s
+    maxLagSecs: 64
+  fetchedOps/s: 172.2
+     fetched/s: 140.6 KB
+    getMores/s: 182.1
+  getMoreAvgMs: 4.93
   appliedOps/s: 0
 applyBatches/s: 0
-        buffer: 7650 ops, 4.6 MB / 256.0 MB (1.8%)
-bufferGrowth/s: 249
-Note: applying cannot keep up with fetching: the buffer grows by 249 entries a second. The bottleneck is applying on this node (a lock such as fsyncLock, disk, many indexes, large transactions), not the network
+        buffer: 11398 ops, 9.1 MB / 256.0 MB (3.5%)
+bufferGrowth/s: 172.2
+Note: applying cannot keep up with fetching: the buffer grows by 172.2 entries a second. The bottleneck is applying on this node (a lock such as fsyncLock, disk, many indexes, large transactions), not the network
+Note: these members sync from another member, so their margin is seen by running mt.repl() on that sync source: db2:27017 ← db1:27017
 ```
 
-- On a secondary it tells where the lag sits from fetching, applying and the buffer, one note each: the buffer is growing (applying cannot keep up with fetching: the bottleneck is applying on this node — locks, disk, many indexes, large transactions); the buffer holds entries but none are applied and it does not grow (this node is stuck, e.g. `fsyncLock`; measured on 8.0, fetching stops too then); 10 s or more behind with an empty buffer (fetching cannot keep up: network or load on the sync source); no sync source; the buffer over 80% full (fetching pauses when it is full).
-- When the slowest member is over 1 minute behind and over half the oplog window, a note says so. The window is that of the connected node's oplog and the sync source's may differ; for an exact figure run `mt.oplog()` on the sync source.
-- Entries applied come from `apply.batchSize`, which matches the entries fetched on every version (measured: 8.0's `apply.ops` is twice that).
-- The primary has no fetching or applying, so it shows only the majority commit point and the oplog margin, and points to a secondary.
+On the primary with `interval: 10`: `db3`'s lag grows by a second every second (`FALLING_BEHIND`) and only 17 seconds of margin are left; `db2` holds steady. Both secondaries sync from `db1`, so both get a margin:
+
+```
+> mt.repl({interval: 10})
+-- rs.status(); local.oplog.rs first / last; db.serverStatus().metrics.repl; rs.conf(); sampled twice 10 s apart, /s values are per second
+ set: rs0
+date: 2026-11-29 17:44:43.210
++-----------+-----------+---------+------------+------+------------------+-------------+----------------+----------------+
+| name      | state     | lagSecs | syncSource | self | margin           | lagChange/s | trend          | marginChange/s |
++-----------+-----------+---------+------------+------+------------------+-------------+----------------+----------------+
+| db1:27017 | PRIMARY   |       0 |            | *    |                  |             |                |                |
+| db2:27017 | SECONDARY |       1 | db1:27017  |      | 1m 42s (applied) |           0 | STABLE         |              1 |
+| db3:27017 | SECONDARY |      86 | db1:27017  |      | 17s (applied)    |           1 | FALLING_BEHIND |              0 |
++-----------+-----------+---------+------------+------+------------------+-------------+----------------+----------------+
+3 rows in set
+
+── replication pipeline (this node) ──
+          state: PRIMARY
+majorityLagSecs: 0
+    oplogWindow: 1m 33s
+     maxLagSecs: 86
+         margin: 17s (db3:27017; 2 members sync from this one, 0 sync from another member)
+Note: lag is only accurate to the second: lagChange/s is over these 10 seconds and a change within 1 second counts as STABLE; delayed members use excessLag (lag − targetDelay)
+Note: this is the primary: fetching, applying and the buffer are on the secondaries, so run mt.repl() on a secondary
+Note: db3:27017 has only 17s of margin left, under half the oplog window (1m 33s): if it falls further behind it drops out of its sync source's window and needs a new initial sync (worked out from this member's oplog)
+```
+
+- On a secondary it says where lag builds up, one note each: the buffer is growing (applying cannot keep up: locks, disk, many indexes, big transactions on this node); the buffer has entries but nothing is applied and it does not grow (this node is stuck, e.g. `fsyncLock`; measured on 8.0, fetching stops too); 10+ seconds behind with an empty buffer (fetching cannot keep up: network or sync source load); no sync source; the buffer is 80%+ full (fetching pauses when full).
+- Lag trend: `optimeDate` is only accurate to the second, so it needs `interval` of at least 5 (10 recommended), and a change within 1 second counts as `STABLE`. Remote members' positions come from heartbeats; when no new heartbeat arrived, the state or sync source changed, the member restarted, the primary or term changed, or the position went back, it is `UNKNOWN`. Delayed members use `excessLag` (lag − configured delay), so reaching the configured delay counts as caught up. `catchUpIn` assumes the primary keeps writing as much; there is a note when the primary had no writes. While sampling, without `cols` / `exclude`, `health`, `optime`, `pingMs` and `lastHeartbeat` are left out so the table stays narrow.
+- Margin follows the actual sync source: members syncing from elsewhere are not counted, with a note to look on their sync source. There is no prediction of when a member drops out of the window: how fast the window start moves depends on the write volume, and growing lag does not mean a shrinking margin (above, `db2`'s lag is flat while its margin grows). A note when a margin is under half the window and the member is a minute or more behind.
+- Whether a member needs a new initial sync is not guessed: a `RECOVERING` member whose heartbeat message says too stale is quoted.
+- Applied entries come from `apply.batchSize`, which matches the fetched count on every version (measured: 8.0's `apply.ops` is twice that).
+- On the primary there is no fetching or applying; it shows the majority commit point and oplog margin, and says to connect to a secondary.
 
 ### mt.rsconf(): replica set configuration
 
@@ -2480,8 +2513,9 @@ Note: throttling now: the majority commit point is 40.1s behind, more than 5s; t
 A new member, or one whose data was wiped, first copies all the data (initial sync), staying in STARTUP2 meanwhile. When STARTUP2 goes on for a long time or the disk keeps growing, this shows how far it has got. Like the progress of MySQL's CLONE plugin (`performance_schema.clone_status`).
 
 ```js
-mt.initialSync()               // run on the member that is syncing
-mt.initialSync({all: true})    // every collection, not only the ones being copied
+mt.initialSync()                 // run on the member that is syncing
+mt.initialSync({interval: 10})   // sample 10 s more: disk, buffer, copy and apply rates, how long the disk lasts, any progress
+mt.initialSync({all: true})      // every collection, not only the ones being copied
 ```
 
 Connect to the member that is syncing (`mongosh "mongodb://host:port/?directConnection=true"`). On other members it only lists who is in initial sync.
@@ -2493,56 +2527,69 @@ Connect to the member that is syncing (`mongosh "mongodb://host:port/?directConn
 | `copied` / `remaining` | data copied / total, and the estimated time left (4.2+) |
 | `databases` / `collections` | databases and collections copied / total |
 | `oplogStart` / `oplogEnd` / `appliedOps` | the oplog range to catch up on, and how many entries were applied |
-| `oplogBuffer` | oplog entries in `local.temp_oplog_buffer` not applied yet: writes on the sync source during the copy are kept here |
+| `oplogBuffer` | oplog entries in `local.temp_oplog_buffer` not applied yet: writes on the sync source during the copy are kept here; the size is logical, with the size on disk in parentheses |
+| `disk` | when this member is doing initial sync: used / total of the file system `local` is on (`fsUsedSize` / `fsTotalSize` from `dbStats`; in STARTUP2 only `local` can run `dbStats`) |
+| `diskGrowth/s` / `bufferGrowth/s` / `copied/s` / `appliedOps/s` | with `interval`: how fast the file system and the oplog buffer grow, how much is copied per second (bytes from 4.4, documents before: `copiedDocs/s`), oplog entries applied per second |
+| `diskRunway` / `progress` | how long the disk lasts at this rate (an estimate); `progress` is `progressing`, `NO_PROGRESS_OBSERVED` (nothing seen in this window) or `PHASE_CHANGED` (the phase changed, not judged) |
 | `failedAttempts` | attempts of this initial sync that failed / the most allowed |
 | `unreachable` | time the sync source could not be reached (4.4+) |
 | `sinceStartup` | initial syncs completed, attempts failed and initial syncs failed since this node started |
 | databases / collections being copied | status, collections, documents, data size (4.2+), percent, seconds taken |
 | attempts so far | each attempt's seconds, result (why it failed) and sync source |
 
-Below, on MongoDB 7.0, a new member `db2` is in initial sync from `db1`, part way through `shop.orders` (held at this step with a failpoint). Writes keep coming in on `db1`; they pile up in the oplog buffer, about 100,000 entries within seconds:
+Below, on MongoDB 7.0, a new member `db4` is in initial sync, part way through `shop.c2` (held at this step with a failpoint), with `interval: 10`. Writes keep coming in on the primary and pile up in the oplog buffer (about 150 KB a second); nothing was copied in these 10 seconds, so it is `NO_PROGRESS_OBSERVED`:
 
 ```
-> mt.initialSync()
--- db.adminCommand({replSetGetStatus: 1, initialSync: 1}).initialSyncStatus; serverStatus().metrics.repl.initialSync; local.temp_oplog_buffer
+> mt.initialSync({interval: 10})
+-- db.adminCommand({replSetGetStatus: 1, initialSync: 1}).initialSyncStatus; serverStatus().metrics.repl.initialSync; local.temp_oplog_buffer; local dbStats; sampled twice 10 s apart, /s values are per second
          state: STARTUP2
-         phase: copying data: shop.orders
-    syncSource: db1:27017
+         phase: copying data: shop.c2
+    syncSource: db3:27017
         method: logical
-       started: 2026-11-24 16:21:41.912
-       elapsed: 30s
-        copied: 194.2 MB / 258.3 MB (75.2%)
-     remaining: ~10s
+       started: 2026-11-29 17:44:44.558
+       elapsed: 34s
+        copied: 24.4 MB / 86.5 MB (28.2%)
+     remaining: ~1m 26s
      databases: 3 / 4
-   collections: 15 / 16
-    oplogStart: 2026-11-24 16:21:42
+   collections: 13 / 17
+    oplogStart: 2026-11-29 17:44:44
     appliedOps: 0
-   oplogBuffer: 107823 ops, 37.1 MB
+   oplogBuffer: 5946 ops, 4.9 MB (168.0 KB on disk)
 failedAttempts: 0 / 10
   sinceStartup: completed 0, failedAttempts 0, failures 0
+          disk: 35.0 GB / 81.2 GB used (43.1%), the file system local is on
+  diskGrowth/s: -8.6 MB
+bufferGrowth/s: 153.0 KB
+      copied/s: 0 B
+  appliedOps/s: 0
+      progress: NO_PROGRESS_OBSERVED
 
 ── databases ──
-+--------+---------+-------------+---------------------+------+
-| db     | status  | collections | size                | secs |
-+--------+---------+-------------+---------------------+------+
-| admin  | done    | 2 / 2       |       229 B / 229 B |    0 |
-| config | done    | 10 / 10     |       332 B / 332 B |    0 |
-| crm    | done    | 1 / 1       |   20.3 MB / 20.3 MB |    0 |
-| shop   | copying | 2 / 3       | 173.9 MB / 238.0 MB |   29 |
-+--------+---------+-------------+---------------------+------+
++--------+---------+-------------+-------------------+------+
+| db     | status  | collections | size              | secs |
++--------+---------+-------------+-------------------+------+
+| admin  | done    | 2 / 2       |     229 B / 229 B |    0 |
+| app    | done    | 1 / 1       |   8.4 MB / 8.4 MB |    0 |
+| config | done    | 10 / 10     |     332 B / 332 B |    0 |
+| shop   | copying | 0 / 4       | 16.0 MB / 19.5 MB |   34 |
++--------+---------+-------------+-------------------+------+
 4 rows in set
 
 ── collections being copied ──
-+-------------+---------+-----------------+---------------------+-------+---------+------+
-| ns          | status  | docs            | size                | pct   | indexes | secs |
-+-------------+---------+-----------------+---------------------+-------+---------+------+
-| shop.orders | copying | 138217 / 200000 | 143.3 MB / 207.4 MB | 69.1% |       3 |   29 |
-+-------------+---------+-----------------+---------------------+-------+---------+------+
++---------+---------+---------------+-------------------+-------+---------+------+
+| ns      | status  | docs          | size              | pct   | indexes | secs |
++---------+---------+---------------+-------------------+-------+---------+------+
+| shop.c2 | copying | 16384 / 20000 | 16.0 MB / 19.5 MB | 81.9% |       1 |   34 |
++---------+---------+---------------+-------------------+-------+---------+------+
 1 row in set
+Note: NO_PROGRESS_OBSERVED: no progress seen in these 10 seconds (nothing copied while copying, or nothing applied while the buffer has entries). It covers only this window and does not mean it is stuck; sample longer and check the load on the sync source and on this machine
+Note: diskGrowth is the whole file system, so other writes on it (logs, other processes) count too
 ```
 
 - STARTUP2 that never ends: look at `phase` and the collections being copied first; a rising `failedAttempts` means it keeps failing and starting over, with the reasons under attempts so far.
 - A disk that keeps growing: besides the data being copied, writes on the sync source during the copy are kept in `local.temp_oplog_buffer` and applied only after the copy; with many writes and a slow copy it keeps growing, and a note is printed above 1 GB.
+- Will the disk last until the sync finishes: use `interval: 10`. A note when at this rate it fills within an hour (a tool threshold, every version), and when it fills before the server's estimate for the sync to finish (4.4+); both are estimates. 90% used or more is noted separately. `disk` is the file system `local` is on; `directoryPerDB`, `directoryForIndexes` and similar settings can put data elsewhere (noted when set); `diskGrowth` includes other writes on the same file system.
+- `NO_PROGRESS_OBSERVED` covers only the window watched: nothing copied while copying, or nothing applied while the buffer has entries; it does not mean stuck. When the phase changed while sampling it shows `PHASE_CHANGED` and is not judged; when the sync retried, stopped or the file system size changed, those rates are dropped.
 - On 3.6 `initialSyncStatus` stays after the sync finishes and shows as finished; from 4.2 it is gone once done, leaving only the `sinceStartup` counts.
 - A note is printed at the end when attempts have failed (with the latest reason), the sync source cannot be reached now, the oplog buffer is over 1 GB, or other members are in initial sync.
 

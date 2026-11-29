@@ -578,7 +578,9 @@ run('mt.logQuery others', function () {
   "db.getSiblingDB('mtest').orders.deleteOne({qty: 9})", "db.getSiblingDB('mtest').getCollection('stats').find({a: 'it\\'s'})"]);
 
 run('mt.repl', function () { mt.repl(); }, ['-- rs.status(); local.oplog.rs first / last; db.serverStatus().metrics.repl', 'set: rs0', '| name ', '| PRIMARY ', '| lagSecs |', '1 row in set',
-  '── 复制链路（连的这个节点） ──', 'state: PRIMARY', 'majorityLagSecs: ', 'oplogWindow: ', 'margin: ', '注意：这是主节点：拉取、回放、buffer 在从节点上']);
+  '── 复制链路（连的这个节点） ──', 'state: PRIMARY', 'majorityLagSecs: ', 'oplogWindow: ', '注意：这是主节点：拉取、回放、buffer 在从节点上']);
+// 单节点：没有成员从这里同步，表头不写 margin
+run('mt.repl no margin', function () { print(/\n +margin: /.test(capOut(function () { mt.repl({ showCmd: false }); })) ? 'has margin' : 'no margin'); }, ['no margin']);
 // 从节点上的复制链路：测试只有一个节点，用 _status / _samples 直接给 rs.status() 和两次 serverStatus
 run('mt.repl pipeline', function () {
   var now = new Date(), t = Math.floor(now.getTime() / 1000), T = function (s0) { return Timestamp(s0, 1); };
@@ -603,9 +605,107 @@ run('mt.repl pipeline', function () {
   print(fetch.indexOf('注意：这个节点落后 30s，buffer 却是空的：拉取跟不上，瓶颈在拉取这一侧（网络、同步源 p:27017 的负载）') >= 0 ? 'ok fetch slow' : fetch);
   var nosrc = rp(0, '', ss(0, 1000, 1000, 0), ss(1, 1000, 1000, 0));
   print(nosrc.indexOf('注意：这个节点没有同步源') >= 0 ? 'ok no source' : nosrc);
-  var far = rp(7200, 'p:27017', ss(0, 1000, 1000, 0), ss(1, 1100, 1100, 0));   // 测试的 oplog 窗口不到 2 小时
-  print(far.indexOf('注意：最慢的成员落后 2h 0m') >= 0 ? 'ok margin' : far);
-}, ['ok apply slow', 'ok stalled', 'ok fetch slow', 'ok no source', 'ok margin']);
+}, ['ok apply slow', 'ok stalled', 'ok fetch slow', 'ok no source']);
+// 延迟趋势和余量：_status / _status2 两次 rs.status()（隔 10 秒），_first 两次 oplog 最早一条，_members 给延迟成员的配置。
+// 这个节点 p 是主节点；余量只算同步源是 p 的成员，8.0 有 optimeWritten 时按它算
+function rpTrend(over, first2) {
+  var t0 = 1700000000, d0 = new Date(t0 * 1000), d1 = new Date((t0 + 10) * 1000);
+  var mem = function (name, id, state, lagSecs, at, x) {
+    return Object.assign({ _id: id, name: name, state: state, stateStr: state === 1 ? 'PRIMARY' : state === 2 ? 'SECONDARY' : state === 3 ? 'RECOVERING' : 'ARBITER', health: 1, uptime: 1000,
+      optimeDate: new Date((at - lagSecs) * 1000), optime: { ts: Timestamp(at - lagSecs, 1), t: NumberLong('1') }, syncSourceHost: state === 1 ? '' : 'p:27017',
+      lastHeartbeatRecv: new Date(at * 1000), lastHeartbeat: new Date(at * 1000) }, x || {});
+  };
+  var one = function (at, k) {
+    var ms = [mem('p:27017', 0, 1, 0, at, { self: true, lastHeartbeatRecv: undefined, lastHeartbeat: undefined }),
+      mem('catch:27017', 1, 2, k ? 60 : 100, at), mem('fall:27017', 2, 2, k ? 8 : 5, at), mem('ok:27017', 3, 2, 0, at),
+      mem('dly:27017', 4, 2, k ? 3650 : 3700, at), mem('moved:27017', 5, 2, 3, at, { syncSourceHost: k ? 'ok:27017' : 'p:27017' }),
+      mem('nohb:27017', 6, 2, k ? 9 : 3, at, k ? { lastHeartbeatRecv: new Date(t0 * 1000), lastHeartbeat: new Date(t0 * 1000) } : {}),
+      mem('w80:27017', 7, 2, 20, at, { optimeWritten: { ts: Timestamp(at - 2, 1), t: NumberLong('1') } }),
+      mem('chain:27017', 8, 2, 1, at, { syncSourceHost: 'ok:27017' })];
+    return { set: 'rs0', date: new Date(at * 1000), term: NumberLong('1'), optimes: {}, members: ms };
+  };
+  var s1 = one(t0, 0), s2 = one(t0 + 10, 1);
+  if (over) over(s1, s2);
+  return capOut(function () { mt.rsconf; mt.repl({ showCmd: false, width: 400, _status: s1, _status2: s2, _first: [t0 - 7200, first2 != null ? first2 : t0 - 7200], _members: [{ _id: 4, secondaryDelaySecs: 3600 }] }); });
+}
+function rpRow(out, name) { return (out.split('\n').filter(function (l) { return l.indexOf('| ' + name + ' ') === 0; })[0] || 'no row').replace(/ +/g, ' '); }
+run('mt.repl trend', function () {
+  var out = rpTrend();
+  print(/\| CATCHING_UP \| ~15s \|/.test(rpRow(out, 'catch:27017')) && /\| -4 \| CATCHING_UP/.test(rpRow(out, 'catch:27017')) ? 'catching up' : rpRow(out, 'catch:27017'));
+  print(/\| 0\.3 \| FALLING_BEHIND \|/.test(rpRow(out, 'fall:27017')) ? 'falling behind' : rpRow(out, 'fall:27017'));
+  print(/\| 0 \| STABLE \|/.test(rpRow(out, 'ok:27017')) ? 'stable' : rpRow(out, 'ok:27017'));
+  // 延迟成员按超出配置延迟的部分算：3700 → 3650，配置 1h，超出 100 → 50，每秒追回 5 秒
+  print(/\| 1h 0m \| 50 \| -5 \| CATCHING_UP \| ~10s \|/.test(rpRow(out, 'dly:27017')) ? 'delayed excess' : rpRow(out, 'dly:27017'));
+  print(/\| UNKNOWN \|/.test(rpRow(out, 'moved:27017')) && /\| UNKNOWN \|/.test(rpRow(out, 'nohb:27017')) ? 'unknown: source, heartbeat' : out);
+  print(/\| PRIMARY .*\| +\| +\| +\|/.test(rpRow(out, 'p:27017')) || !/CATCHING|FALLING|STABLE|UNKNOWN/.test(rpRow(out, 'p:27017')) ? 'primary no trend' : rpRow(out, 'p:27017'));
+  print(out.indexOf('注意：catchUpIn 是按这段时间的速度估算的') >= 0 && out.indexOf('注意：trend 是 UNKNOWN 的成员') >= 0 && out.indexOf('注意：延迟只精确到秒：lagChange/s 按这 10 秒算') >= 0 ? 'notes' : out);
+}, ['catching up', 'falling behind', 'stable', 'delayed excess', 'unknown: source, heartbeat', 'primary no trend', 'notes']);
+// 余量：按实际同步源算，8.0 的 optimeWritten 优先。延迟和余量的变化方向可以不一样：fall 的延迟变大（5 → 8），
+// 但它往前走了 7 秒、oplog 起点没动，余量反而变大；起点往后移 20 秒时余量才变小
+run('mt.repl margin', function () {
+  var out = rpTrend();
+  print(/\| 2h 0m \(applied\) \|/.test(rpRow(out, 'fall:27017')) ? 'applied margin' : rpRow(out, 'fall:27017'));
+  print(/\| 2h 0m \(written\) \|/.test(rpRow(out, 'w80:27017')) ? 'written margin' : rpRow(out, 'w80:27017'));
+  print(!/applied|written/.test(rpRow(out, 'chain:27017')) ? 'chained: no margin' : rpRow(out, 'chain:27017'));
+  print(/\n *margin: 59m 20s（dly:27017；算了 6 个从这个节点同步的成员，2 个的同步源在别的节点）\n/.test(out) ? 'header coverage' : out);
+  print(out.indexOf('注意：这些成员的同步源不是这个节点，余量要到同步源上执行 mt.repl() 看：moved:27017 ← ok:27017、chain:27017 ← ok:27017') >= 0 ? 'elsewhere note' : out);
+  print(/FALLING_BEHIND \| +\| 0\.7 \|$/.test(rpRow(out, 'fall:27017')) ? 'lag up, margin up' : rpRow(out, 'fall:27017'));
+  print(/FALLING_BEHIND \| +\| -1\.3 \|$/.test(rpRow(rpTrend(null, 1700000000 - 7180), 'fall:27017')) ? 'start moves, margin down' : rpRow(rpTrend(null, 1700000000 - 7180), 'fall:27017'));
+}, ['applied margin', 'written margin', 'chained: no margin', 'header coverage', 'elsewhere note', 'lag up, margin up', 'start moves, margin down']);
+run('mt.repl trend edge cases', function () {
+  var idle = rpTrend(function (s1, s2) { s2.members[0].optimeDate = s1.members[0].optimeDate; });
+  print(idle.indexOf('注意：主节点这段时间没有新写入') >= 0 ? 'primary idle' : idle);
+  var term = rpTrend(function (s1, s2) { s2.term = NumberLong('2'); });
+  print(term.indexOf('注意：采样期间 term 变了') >= 0 && !/CATCHING_UP|FALLING_BEHIND/.test(term) ? 'term changed' : term);
+  var back = rpTrend(function (s1, s2) { s2.members[1].optimeDate = new Date((1700000000 - 200) * 1000); });
+  print(/\| UNKNOWN \|/.test(rpRow(back, 'catch:27017')) ? 'went back' : rpRow(back, 'catch:27017'));
+  var stale = rpTrend(function (s1, s2) { s2.members[3].state = 3; s2.members[3].stateStr = 'RECOVERING'; s2.members[3].infoMessage = 'could not find member to sync from'; s2.members[3].lastHeartbeatMessage = 'error RS102 too stale to catch up'; });
+  print(stale.indexOf('注意：服务端说这些成员的数据太旧了（too stale），要重新初始同步：ok:27017: ') >= 0 ? 'too stale' : stale);
+}, ['primary idle', 'term changed', 'went back', 'too stale']);
+// mt.initialSync 的磁盘和趋势：_is 给两次 replSetGetStatus({initialSync: 1})（这个节点在 STARTUP2），_disk 两次 dbStats local，
+// _buf 两次 temp_oplog_buffer 的 collStats。默认 interval 0 不采样；给了才算速度
+function isSt(at, x, over) {
+  var GB = 1073741824, is = Object.assign({ failedInitialSyncAttempts: 0, maxFailedInitialSyncAttempts: 10, initialSyncStart: new Date(1700000000000), initialSyncAttempts: [],
+    approxTotalDataSize: 100 * GB, approxTotalBytesCopied: x.copied * GB, remainingInitialSyncEstimatedMillis: x.rem != null ? x.rem : 1800000, appliedOps: x.applied || 0,
+    initialSyncOplogStart: Timestamp(1700000000, 1), databases: { databasesCloned: 0, databasesToClone: 1, shop: { collections: 1, clonedCollections: 0, start: new Date(1700000000000),
+      'shop.orders': { documentsToCopy: 1000, documentsCopied: x.docs || 0, indexes: 1, fetchedBatches: 1, start: new Date(1700000000000) } } } }, over || {});
+  return { ok: 1, date: new Date(at * 1000), members: [{ _id: 1, name: 'n:27017', self: true, state: 5, stateStr: 'STARTUP2', syncSourceHost: 'p:27017' }], initialSyncStatus: is };
+}
+function isRun(o) { return capOut(function () { mt.initialSync(Object.assign({ showCmd: false, width: 300 }, o)); }); }
+var isGB = 1073741824, isDisk = function (usedGB, totalGB) { return { ok: 1, fsUsedSize: usedGB * isGB, fsTotalSize: (totalGB || 1000) * isGB }; };
+var isBuf = function (n, mb) { return { ok: 1, count: n, size: mb * 1048576, storageSize: mb * 262144 }; };
+run('mt.initialSync disk risk', function () {
+  // 10 秒：磁盘 900 GB → 901 GB（每秒约 100 MB），剩 99 GB 约 16 分钟，服务端估计还要 30 分钟
+  var out = isRun({ interval: 10, _is: [isSt(1700000100, { copied: 10 }), isSt(1700000110, { copied: 11, rem: 1800000 })], _disk: [isDisk(900), isDisk(901)], _buf: [isBuf(10, 100), isBuf(20, 200)] });
+  print(rsHas(out, ['disk: 已用 900.0 GB / 1000.0 GB（90.0%），local 所在的文件系统', 'diskGrowth/s: 102.4 MB', 'bufferGrowth/s: 10.0 MB', 'copied/s: 102.4 MB', 'diskRunway: ~16m',
+    'progress: progressing', 'oplogBuffer: 10 ops, 100.0 MB（磁盘上 25.0 MB）', '注意：这个文件系统已经用了 90.0%（工具阈值 90%）',
+    '注意：按这段时间的增长速度，磁盘大约 16m', '比服务端估计的同步完成时间（30m 0s）早', '注意：diskGrowth 是整个文件系统的增长']));
+  var none = isRun({ _is: [isSt(1700000100, { copied: 10 })], _disk: [isDisk(500)], _buf: [isBuf(1, 1)] });   // 默认不采样
+  print(/disk: 已用 500\.0 GB/.test(none) && !/diskGrowth|progress:/.test(none) ? 'no sampling by default' : none);
+}, ['ok', 'no sampling by default']);
+run('mt.initialSync progress', function () {
+  var still = isRun({ interval: 10, _is: [isSt(1700000100, { copied: 10 }), isSt(1700000110, { copied: 10 })], _disk: [isDisk(100), isDisk(100)], _buf: [isBuf(5, 1), isBuf(5, 1)] });
+  print(rsHas(still, ['progress: NO_PROGRESS_OBSERVED', '注意：NO_PROGRESS_OBSERVED：这 10 秒里没看到进展']));
+  var phase = isRun({ interval: 10, _is: [isSt(1700000100, { copied: 10 }), isSt(1700000110, { copied: 10 }, { initialSyncOplogEnd: Timestamp(1700000105, 1) })], _disk: [isDisk(100), isDisk(100)] });
+  print(rsHas(phase, ['progress: PHASE_CHANGED', '注意：采样期间换了阶段']) + (/NO_PROGRESS/.test(phase) ? ' but judged' : ''));
+  var retry = isRun({ interval: 10, _is: [isSt(1700000100, { copied: 10 }), isSt(1700000110, { copied: 1 }, { failedInitialSyncAttempts: 1 })], _disk: [isDisk(100), isDisk(100)] });
+  print(rsHas(retry, ['注意：采样期间初始同步重新开始了']) + (/copied\/s|progress:/.test(retry) ? ' but rates' : ''));
+  var fs = isRun({ interval: 10, _is: [isSt(1700000100, { copied: 10 }), isSt(1700000110, { copied: 11 })], _disk: [isDisk(100, 1000), isDisk(101, 2000)] });
+  print(rsHas(fs, ['注意：采样期间文件系统的总大小变了']) + (/diskGrowth/.test(fs) ? ' but growth' : ''));
+}, ['ok', 'ok', 'ok', 'ok']);
+// 4.0：没有字节数和服务端的完成时间，按文档数算速度；磁盘不到 1 小时就提示（工具阈值）
+run('mt.initialSync 4.0 style', function () {
+  var old = function (at, docs) { var x = isSt(at, { copied: 0, docs: docs }); ['approxTotalDataSize', 'approxTotalBytesCopied', 'remainingInitialSyncEstimatedMillis'].forEach(function (k) { delete x.initialSyncStatus[k]; }); return x; };
+  var out = isRun({ interval: 10, _is: [old(1700000100, 100), old(1700000110, 300)], _disk: [isDisk(990), isDisk(991)] });
+  print(rsHas(out, ['copiedDocs/s: 20', 'diskRunway: ~1m', '注意：按这段时间的增长速度，磁盘大约 1m']) + (/比服务端估计/.test(out) ? ' but eta' : ''));
+}, ['ok']);
+// dbStats 没有权限：不显示磁盘，其他照常；开了 directoryPerDB 时说明磁盘只是 local 所在的文件系统
+run('mt.initialSync disk degrade', function () {
+  var no = isRun({ interval: 10, _is: [isSt(1700000100, { copied: 10 }), isSt(1700000110, { copied: 11 })], _disk: [{ ok: 0, codeName: 'Unauthorized' }, null] });
+  print(!/disk|diskGrowth/.test(no) && /copied\/s: 102\.4 MB/.test(no) ? 'no disk, rest ok' : no);
+  var dirs = isRun({ _is: [isSt(1700000100, { copied: 10 })], _disk: [isDisk(100)], _cmdline: { ok: 1, parsed: { storage: { directoryPerDB: true } } } });
+  print(dirs.indexOf('注意：开了 directoryPerDB 或 directoryForIndexes') >= 0 ? 'dirs note' : dirs);
+}, ['no disk, rest ok', 'dirs note']);
 run('mt.dbs', function () { mt.dbs(); }, ['| name ', '| disk ', '| mtest ', '合计 ']);
 run('mt.colls', function () { mt.colls('mtest'); }, ['| orders | ', '| name   | count | avgDoc | logical | disk ']);
 // avgDoc = 逻辑大小 / 条数，和 $collStats 的 avgObjSize 一致
@@ -926,7 +1026,7 @@ run('mt.hot history injected', function () {
   var log = [x(u('A')), x(u('A')), x(u('A')), x(u('B')), x({ op: 'i', ns: 'shop.inv', o: { _id: 'C' } }), x({ op: 'd', ns: 'shop.inv', o: { _id: 'B' } }),
     x({ op: 'n', ns: '', o: { msg: 'periodic noop' } }), x({ op: 'c', ns: 'shop.$cmd', o: { create: 'x' } }), x(u('A', 'other.c')),
     c(1, { applyOps: [u('A'), { op: 'i', ns: 'shop.inv', o: { _id: 'D' } }] }),                        // 普通事务
-    c(2, { applyOps: [u('A')], partialTxn: true }), c(2, { applyOps: [u('B')], count: NumberLong(2) }),  // 拆成两条的大事务
+    c(2, { applyOps: [u('A')], partialTxn: true }), c(2, { applyOps: [u('B')], count: NumberLong('2') }),  // 拆成两条的大事务
     c(3, { applyOps: [u('A')], prepare: true }), c(3, { commitTransaction: 1 }),                          // 跨分片事务，提交了
     c(4, { applyOps: [u('A')], prepare: true }), c(4, { abortTransaction: 1 }),                           // 回滚了
     c(5, { applyOps: [u('A'), u('B')], prepare: true }),                                                  // 没看到提交
@@ -1689,7 +1789,7 @@ if (hasFailCmd) {
 ckd.dropDatabase();
 // mt.desc：字段结构；mt.planCache：计划缓存（有两个候选索引的查询才会被缓存）
 var dsc = db.getSiblingDB('mtdesc'); dsc.dropDatabase();
-dsc.o.insertMany([{ a: 1, s: 'x', n: null, sub: { k: 1 }, arr: [{ q: 1 }], tags: ['t'] }, { a: NumberLong(2), s: 'y', n: 5, sub: { k: 2, j: true }, arr: [{ q: 2 }] },
+dsc.o.insertMany([{ a: 1, s: 'x', n: null, sub: { k: 1 }, arr: [{ q: 1 }], tags: ['t'] }, { a: NumberLong('2'), s: 'y', n: 5, sub: { k: 2, j: true }, arr: [{ q: 2 }] },
   { a: 3, s: 'z', when: new Date(0) }]);
 dsc.o.createIndex({ s: 1 }); dsc.o.createIndex({ s: 1, a: 1 });
 for (var pi = 0; pi < 3; pi++) dsc.o.find({ s: 'x', a: 1 }).toArray();

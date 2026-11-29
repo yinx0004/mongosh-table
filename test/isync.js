@@ -26,6 +26,13 @@ if (MT_PHASE === 'clone') {
     print(/── 之前的尝试 ──/.test(out) && (out.match(/\| +[12] \| +\d+ \| InvalidSyncSource/g) || []).length === 2 ? 'two failed attempts' : out);
     print(/注意：已经失败 2 次（最多 10 次，用完这次初始同步就失败了）；最近一次：InvalidSyncSource/.test(out) ? 'failed note' : out);
   }, ['header', 'counts', 'estimates right', 'since startup', 'copying shop.orders', 'two failed attempts', 'failed note']);
+  // 这个节点自己在初始同步：磁盘来自 local 的 dbStats（STARTUP2 上只有它能执行）；复制被 failpoint 挂住，采样期间没有进展
+  run('isync: disk and progress', function () {
+    var out = capOut(function () { mt.initialSync({ interval: 2, showCmd: false, width: 300 }); });
+    print(/\n *disk: 已用 [\d.]+ [KMGT]?B \/ [\d.]+ [KMGT]?B（[\d.]+%），local 所在的文件系统\n/.test(out) ? 'disk' : out);
+    print(/\n *progress: NO_PROGRESS_OBSERVED\n/.test(out) && /注意：NO_PROGRESS_OBSERVED：这 \d+ 秒里没看到进展/.test(out) ? 'no progress observed' : out);
+    print(/\n *diskGrowth\/s: /.test(out) && /\n *appliedOps\/s: /.test(out) ? 'rates' : out);
+  }, ['disk', 'no progress observed', 'rates']);
   run('isync: all collections', function () {
     var out = capOut(function () { mt.initialSync({ all: true, showCmd: false, width: 300, limit: 0 }); });
     print(/── 各集合 ──/.test(out) && /\| crm\.contacts +\| done +\| +3000 \/ 3000 \|/.test(out) && /\| shop\.orders +\| copying /.test(out) ? 'every collection' : out);
