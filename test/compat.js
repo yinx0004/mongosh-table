@@ -347,7 +347,8 @@ if (TXN) {
   sess.getDatabase('mtx').c.insertOne({ a: 1 });
   run('mt.txns', function () { mt.txns({ table: true }); }, [
     "-- db.serverStatus().transactions，间隔 1 秒采样两次，带 /s 的是每秒的量; db.getSiblingDB('admin').aggregate([{$currentOp: {allUsers: true, idleConnections: true}}]) → transaction",
-    'open: 1\n', 'inactive: 1\n', 'started/s: ', 'committed/s: ', 'aborted/s: ', '| lsid ', '| idle ', '| openSecs '
+    'open: 1\n', 'inactive: 1\n', 'started/s: ', 'committed/s: ', 'aborted/s: ', 'lifetimeLimit: 1m 0s\n', 'lockTimeout: 5 ms\n', '| lsid ', '| idle ', '| openSecs ',
+    '; getParameter: transactionLifetimeLimitSeconds, maxTransactionLockRequestTimeoutMillis'
   ]);
   // 表头的计数：interval: 0 是启动以来的累计；prepared 4.2 起才有
   run('mt.txns counts', function () {
@@ -683,6 +684,29 @@ run('mt.vars wildcard and regex', function () { mt.vars('featureCompat*', { show
 ]);
 run('mt.vars limit', function () { mt.vars({ limit: 2, showCmd: false }); }, ['2 rows in set  (共 ']);
 run('mt.vars none', function () { mt.vars('noSuchParameterX'); }, ['没有名字里含 noSuchParameterX 的参数']);
+// {group: 'timeouts'}：整理好的超时参数，默认值 3.6～8.0 一样；取不到的行不列（事务 4.0 起，写关注 4.4 起，关机 6.0 起，defaultMaxTimeMS 8.0 起）
+run('mt.vars timeouts', function () {
+  var v = db.version().split('.').map(Number), ge = function (a, b) { return v[0] > a || v[0] === a && v[1] >= b; };
+  var out = capOut(function () { mt.vars({ group: 'timeouts' }); });
+  print(/^-- db\.adminCommand\(\{getParameter: .*\}\); rs\.conf\(\)\.settings/.test(out) && /\n\| layer +\| name +\| value +\| default +\| meaning +\|\n/.test(out) ? 'ok head' : out);
+  print(/\| 游标 +\| cursorTimeoutMillis +\| 600000 \(10m 0s\) +\| 600000 +\| 空闲游标多久后被回收/.test(out) &&
+    /\| 会话 +\| localLogicalSessionTimeoutMinutes +\| 30 \(30m 0s\) +\| 30 +\|/.test(out) ? 'ok cursor session' : out);
+  print(/\| 选举 +\| electionTimeoutMillis +\| 10000 \(10s\) +\| 10000 +\|/.test(out) && /\| 选举 +\| heartbeatTimeoutSecs +\| 10 \(10s\) +\|/.test(out) &&
+    /\| 选举 +\| catchUpTimeoutMillis +\| -1 +\| -1 +\|/.test(out) && /\| 选举 +\| catchUpTakeoverDelayMillis +\| 30000 \(30s\) +\|/.test(out) ? 'ok election' : out);
+  print(/\| 事务 +\| transactionLifetimeLimitSeconds +\| 60 \(1m 0s\) +\| 60 +\|/.test(out) === ge(4, 0) && /\| 事务 +\| maxTransactionLockRequestTimeoutMillis +\| 5 +\| 5 +\|/.test(out) === ge(4, 0) ? 'ok txn' : out);
+  print(/\| 写关注 +\| defaultWriteConcern\.wtimeout +\| (0|没设) +\| 0 +\|/.test(out) === ge(4, 4) ? 'ok write concern' : out);
+  print(/\| 查询 +\| defaultMaxTimeMS\.readOperations +\| 0 +\| 0 +\|/.test(out) === ge(8, 0) && (!ge(6, 0) || /\| 关机 +\| shutdownTimeoutMillisForSignaledShutdown +\| 15000 \(15s\) +\|/.test(out)) ? 'ok query shutdown' : out);
+  print(!/ShardingTaskExecutorPool|mongosShutdown|changed/.test(out) && /注意：客户端自己的超时在服务端看不到：connectTimeoutMS、socketTimeoutMS/.test(out) ? 'ok not sharded, no changes' : out);
+  // 第一个参数照样过滤，也认层的名字
+  out = capOut(function () { mt.vars('txn', { group: 'timeouts', showCmd: false }); });
+  print(ge(4, 0) ? /\| 事务 +\| transactionLifetimeLimitSeconds /.test(out) && !/cursorTimeoutMillis/.test(out) ? 'ok filter' : out : /没有名字里含 txn 的参数/.test(out) ? 'ok filter' : out);
+  // 和默认值不一样的标出来
+  var a = db.getSiblingDB('admin'), old = a.runCommand({ getParameter: 1, cursorTimeoutMillis: 1 }).cursorTimeoutMillis;
+  a.runCommand({ setParameter: 1, cursorTimeoutMillis: 1000 });
+  try { out = capOut(function () { mt.vars('cursorTimeout', { group: 'timeouts', showCmd: false }); }); } finally { a.runCommand({ setParameter: 1, cursorTimeoutMillis: old }); }
+  print(/\| 游标 +\| cursorTimeoutMillis +\| 1000 \(1s\) +\| 600000 +\| true +\|/.test(out) && /注意：changed 是和默认值不一样的/.test(out) ? 'ok changed' : out);
+}, ['ok head', 'ok cursor session', 'ok election', 'ok txn', 'ok write concern', 'ok query shutdown', 'ok not sharded, no changes', 'ok filter', 'ok changed']);
+run('mt.vars bad group', function () { mt.vars({ group: 'x' }); }, ["mongotab: group 只能是 'timeouts'，不是 x"]);
 // mt.engine：WiredTiger 的状态；4.4 起有 updates 和 history store，8.0 起检查点没有 running
 var v8 = Number(db.version().split('.')[0]) >= 8;
 run('mt.engine', function () { mt.engine(); }, [

@@ -40,6 +40,13 @@ run('mt.shards pressure guard', function () {
   out = capOut(function () { mt.shards('crm', { thresholds: { conns: [0, 0] }, showCmd: false }); });
   print(!/pressureGuard/.test(out) ? 'one db unguarded' : out);
 }, ['stopped on mongos', 'one db unguarded']);
+// mt.vars({group: 'timeouts'}) 在 mongos 上：分片连接池两行，关机是 mongos 的那个参数，没有选举一层
+run('mt.vars timeouts on mongos', function () {
+  var out = capOut(function () { mt.vars({ group: 'timeouts', showCmd: false }); });
+  var v = db.version().split('.').map(Number);
+  print(/\| 分片 +\| ShardingTaskExecutorPoolHostTimeoutMS +\| 300000 \(5m 0s\) +\| 300000 +\|/.test(out) && /\| 分片 +\| ShardingTaskExecutorPoolRefreshTimeoutMS +\| 20000 \(20s\) +\|/.test(out) &&
+    !/\| 选举 /.test(out) && !/\| shutdownTimeoutMillisForSignaledShutdown /.test(out) && (v[0] < 6 || /\| 关机 +\| mongosShutdownTimeoutMillisForSignaledShutdown +\|/.test(out)) ? 'ok mongos' : out);
+}, ['ok mongos']);
 run('mt.shards one db', function () {
   var out = capOut(function () { mt.shards('crm', { showCmd: false }); });
   print(/没有分片的集合/.test(out) && !/shop\.orders/.test(out) ? 'crm has none' : out);

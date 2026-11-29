@@ -352,7 +352,7 @@ mt.config({tz: '+08:00', limit: 100})        // change them for this session
 | mt.engine({interval})        | L1              | SHOW ENGINE INNODB STATUS                                    | Storage engine (WiredTiger): cache usage, dirty data, eviction, checkpoints, read/write tickets, journal and disk I/O; interval = seconds to sample, 0 = totals since startup                                                                           |
 | mt.host({all})               | L1              | SHOW VARIABLES LIKE 'version%'                               | Machine and process: CPU, memory, OS, open files limit, mongod version and build, storage engine, startup options; all lists every startup option                                                                                                       |
 | mt.mem()                     | L1              | sys.memory_global_by_current_bytes                           | Where memory goes: resident memory split into the WiredTiger cache, other allocations, free memory tcmalloc keeps and memory outside tcmalloc; notes memory running out, an oversized cache, much dirty data and free memory not returned to the OS     |
-| mt.vars('pattern')           | L1              | SHOW VARIABLES                                               | Runtime parameters (getParameter): name, current value, whether it can be changed at runtime (4.2+); filter with text, a wildcard or a regex, e.g. mt.vars('ttl')                                                                                       |
+| mt.vars('pattern', {group})  | L1              | SHOW VARIABLES                                               | Runtime parameters (getParameter): name, current value, whether it can be changed at runtime (4.2+); filter with text, a wildcard or a regex, e.g. mt.vars('ttl'); {group: 'timeouts'} lists the curated timeouts with defaults and meanings            |
 | mt.ps({secs, ns, all, sort}) | L2              | SHOW PROCESSLIST                                             | Running operations; secs = minimum seconds, ns = db or collection, all = include idle, sort: 'desc' longest running first (default) / 'asc' / 'opid'                                                                                                    |
 | mt.cursors({secs, ns})       | L2              | SHOW PROCESSLIST WHERE Command = 'Sleep'                     | Open cursors: totals, noTimeout, timed out; each idle cursor with its collection, idle time, documents returned and the query that opened it (4.2+); options secs, ns                                                                                   |
 | mt.conns({groupBy})          | L2              | PROCESSLIST GROUP BY host / program_name                     | Where connections come from: connections, running operations and how many of them are reads / writes / long, by client IP (default), appName or driver; groupBy: 'app' / 'driver'                                                                       |
@@ -2073,15 +2073,17 @@ The table below runs the `$currentOp` aggregation (with idle connections and ses
 
 ```
 > mt.txns()
--- db.serverStatus().transactions; sampled twice 1 s apart, /s values are per second; db.getSiblingDB('admin').aggregate([{$currentOp: {allUsers: true, idleConnections: true}}]) → transaction
-       open: 1
-     active: 0
-   inactive: 1
-   prepared: 0
-  started/s: 296.6
-committed/s: 267
-  aborted/s: 29.6
-   aborted%: 10
+-- db.serverStatus().transactions; sampled twice 1 s apart, /s values are per second; db.getSiblingDB('admin').aggregate([{$currentOp: {allUsers: true, idleConnections: true}}]) → transaction; getParameter: transactionLifetimeLimitSeconds, maxTransactionLockRequestTimeoutMillis
+         open: 1
+       active: 0
+     inactive: 1
+     prepared: 0
+    started/s: 296.6
+  committed/s: 267
+    aborted/s: 29.6
+     aborted%: 10
+lifetimeLimit: 1m 0s
+  lockTimeout: 5 ms
 
 +--------------------------------------+-----------+-------+----------+------------+----------+-------------------------+-----------+------+-----------------+---------------+----+
 | lsid                                 | txnNumber | state | openSecs | activeSecs | idleSecs | start                   | expiresIn | opid | client          | app           | ns |
@@ -3349,6 +3351,7 @@ mt.vars('ttlMonitor')     // names containing ttlMonitor (case-insensitive)
 mt.vars('wiredTiger*')    // wildcards: * any characters, ? one character
 mt.vars(/^ttl|^diag/i)    // a regex
 mt.vars({limit: 0})       // list them all
+mt.vars({group: 'timeouts'})   // the curated timeouts, see below
 ```
 
 | Column | Meaning |
@@ -3385,6 +3388,46 @@ mt.vars({limit: 0})       // list them all
 
 - There are many parameters (600+ on 7.0, 170+ on 3.6), so filter by name first.
 - `mt.vars()` shows the values in effect now, including any changed at runtime with setParameter; for the config file and command line options it started with, use `mt.host({all: true})`.
+
+### Timeouts: `{group: 'timeouts'}`
+
+On 8.0 `mt.vars()` has more than 40 parameters with timeout in the name, most of them irrelevant day to day, and some timeouts that matter are not in `getParameter` at all (the election timeouts are in `rs.conf()`, and `defaultMaxTimeMS` on 8.0 is a cluster parameter). `{group: 'timeouts'}` puts the useful ones in one table, by layer, with defaults and meanings:
+
+```js
+mt.vars({group: 'timeouts'})          // query, cursor, session, transaction, election, write concern, sharding pools, shutdown
+mt.vars('txn', {group: 'timeouts'})   // one layer only (or names containing the word)
+```
+
+This 8.0 server has `transactionLifetimeLimitSeconds` raised to 120 seconds:
+
+```
+> mt.vars({group: 'timeouts'})
+-- db.adminCommand({getParameter: {allParameters: true, showDetails: true}}); rs.conf().settings; db.adminCommand({getDefaultRWConcern: 1}); db.adminCommand({getClusterParameter: 'defaultMaxTimeMS'}); db.adminCommand({getCmdLineOpts: 1})
++---------------+------------------------------------------+-----------------+---------+---------+----------------------------------------------------------------------------------------+
+| layer         | name                                     | value           | default | changed | meaning                                                                                |
++---------------+------------------------------------------+-----------------+---------+---------+----------------------------------------------------------------------------------------+
+| query         | defaultMaxTimeMS.readOperations          | 0               | 0       |         | limit for reads that carry no maxTimeMS (cluster parameter from 8.0); 0 = none         |
+| cursor        | cursorTimeoutMillis                      | 600000 (10m 0s) | 600000  |         | idle cursor lifetime (session cursors from 4.4: enableTimeoutOfInactiveSessionCursors) |
+| cursor        | enableTimeoutOfInactiveSessionCursors    | false           | false   |         | true: idle cursors in a session are reaped by cursorTimeoutMillis too                  |
+| session       | localLogicalSessionTimeoutMinutes        | 30 (30m 0s)     | 30      |         | how long an unused session lives; its cursors go with it; startup only                 |
+| transaction   | transactionLifetimeLimitSeconds          | 120 (2m 0s)     | 60      | true    | a transaction running longer than this is aborted                                      |
+| transaction   | maxTransactionLockRequestTimeoutMillis   | 5               | 5       |         | a lock wait longer than this aborts the transaction; -1 = wait until it times out      |
+| election      | electionTimeoutMillis                    | 10000 (10s)     | 10000   |         | how long without the primary before an election is called                              |
+| election      | heartbeatTimeoutSecs                     | 10 (10s)        | 10      |         | how long without a heartbeat reply before that member counts as unreachable            |
+| election      | catchUpTimeoutMillis                     | -1              | -1      |         | how long a newly elected primary may catch up; -1 = until it has                       |
+| election      | catchUpTakeoverDelayMillis               | 30000 (30s)     | 30000   |         | how long a secondary with newer data waits before taking over; -1 = never              |
+| write concern | defaultWriteConcern.wtimeout             | 0               | 0       |         | how long writes with the default write concern wait (4.4+); 0 = forever                |
+| shutdown      | shutdownTimeoutMillisForSignaledShutdown | 15000 (15s)     | 15000   |         | after SIGTERM, the longest wait before shutting down, telling drivers it is leaving    |
++---------------+------------------------------------------+-----------------+---------+---------+----------------------------------------------------------------------------------------+
+12 rows in set
+Note: changed marks values that differ from the default (defaults as measured on 3.6 to 8.0)
+Note: timeouts set by clients cannot be seen on the server: connectTimeoutMS, socketTimeoutMS, serverSelectionTimeoutMS, waitQueueTimeoutMS and the maxTimeMS of each query; see the application's connection string and driver settings
+```
+
+- **Defaults** were measured on 3.6 to 8.0 and are the same on all of them; `changed` marks values that differ.
+- **What else it reads**: `rs.conf().settings`, `getDefaultRWConcern` (4.4+), `getClusterParameter` (8.0+) and `getCmdLineOpts`, all L1. Rows that cannot be read are left out: without a replica set there is no election layer, the two sharding pool rows are listed only in a sharded cluster, and on mongos the shutdown row is `mongosShutdownTimeoutMillisForSignaledShutdown`.
+- **Client timeouts cannot be seen**: `connectTimeoutMS`, `socketTimeoutMS`, `serverSelectionTimeoutMS`, `waitQueueTimeoutMS` and the `maxTimeMS` of each query live in the driver; see the application's connection string and driver settings.
+- The two transaction timeouts are also in the header of `mt.txns()` (`lifetimeLimit`, `lockTimeout`).
 
 ### mt.engine(): storage engine status
 

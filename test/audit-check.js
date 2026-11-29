@@ -21,7 +21,7 @@ var READ_ONLY = [
   'listDatabases', 'listCollections', 'listIndexes', 'collStats', 'dbStats', 'dbstats',
   'planCacheListQueryShapes', 'planCacheListPlans',
   // status and configuration
-  'serverStatus', 'replSetGetStatus', 'replSetGetConfig', 'getDefaultRWConcern', 'getParameter', 'getCmdLineOpts',
+  'serverStatus', 'replSetGetStatus', 'replSetGetConfig', 'getDefaultRWConcern', 'getParameter', 'getClusterParameter', 'getCmdLineOpts',
   'getLog', 'hostInfo', 'buildInfo', 'buildinfo', 'connPoolStats', 'connectionStatus', 'usersInfo', 'rolesInfo',
   'top', 'lockInfo', 'currentOp', 'listShards', 'balancerStatus', 'profile',
   // the shell and driver themselves: handshake, monitoring, sessions, closing MongoTab's own cursors
