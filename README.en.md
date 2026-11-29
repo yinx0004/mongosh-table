@@ -2984,6 +2984,15 @@ mt.conns({longSecs: 60})        // count operations running 60 s or more as long
 ```
 
 - The lines on top come from `db.serverStatus().connections`: `current` open connections, `available` how many more can be opened, `totalCreated` how many were opened since startup.
+- The connection limit and its settings:
+  - `limit`: the actual limit, `current + available`, with its source in parentheses: `net.maxIncomingConnections` is set; it is not set and the open-file limit decides; or it is set but capped by the open-file limit.
+  - `used%`: how much of it is used. At the connections WARN threshold of `mt.check()` (80% by default) a note under the table says so.
+  - `maxOpenFiles`: when the open-file limit decides, the open-file limit from `hostInfo()` (when it is there). Without `maxIncomingConnections` the conversion differs by version: with an open-file limit of 20480, measured 16384 on 3.6, 4.4, 5.0 and 8.0.4, 8192 on 7.0.48. So no formula is applied here; `current + available` is used as it is.
+  - `rejected`: connections refused at the limit since startup, on versions that have the field (measured on 7.0.48 and 8.0.4).
+  - `maxIncomingConnectionsOverride`, `reservedAdminThreads`: only when set; addresses in the former are not limited.
+  - `ingressRateLimit`, `queuedForEstablishment`, `rateLimitRejected`: the connection establishment rate limiter, in later 7.0 and 8.0 patch releases (measured: on 7.0.48, not on 8.0.4), only when it is enabled.
+  - The extra reads are `getCmdLineOpts`, `hostInfo` and `getParameter`, all L1, each only when needed.
+  - How many connections each application opens is its driver's `maxPoolSize` × its instances, which the server cannot see.
 - The table comes from the `$currentOp` aggregation with idle connections (returned in batches, so the 16 MB limit does not apply however many connections there are):
   - `conns`: connections, counted once per `connectionId`.
   - `active`: those running an operation, not counting `$currentOp` itself or driver heartbeat long-poll `hello`s.
@@ -2995,10 +3004,14 @@ On this 7.0 server `order-api` connects from 3 machines and is idle; `report` is
 
 ```
 > mt.conns({groupBy: 'app'})
--- db.serverStatus().connections; db.getSiblingDB('admin').aggregate([{$currentOp: {allUsers: true, idleConnections: true}}])
+-- db.serverStatus().connections; getCmdLineOpts: net; hostInfo: maxOpenFiles; getParameter: ingressConnectionEstablishment*; db.getSiblingDB('admin').aggregate([{$currentOp: {allUsers: true, idleConnections: true}}])
      current: 29
    available: 8163
 totalCreated: 154
+       limit: 8192 (maxIncomingConnections not set; the open-file limit decides)
+       used%: 0.4
+maxOpenFiles: 20480
+    rejected: 0
 +----------------+-------+--------+-------+--------+------+---------+--------------------------------+
 | app            | conns | active | reads | writes | long | clients | drivers                        |
 +----------------+-------+--------+-------+--------+------+---------+--------------------------------+
@@ -3009,15 +3022,20 @@ totalCreated: 154
 | ops-admin      |     1 |      0 |     0 |      0 |    0 |       1 | MongoDB Internal Client 4.4.30 |
 +----------------+-------+--------+-------+--------+------+---------+--------------------------------+
 5 rows in set
+Note: with maxIncomingConnections not set, the limit comes from the mongod process's open-file limit (ulimit -n), converted differently by version (with an open-file limit of 20480, measured 16384 on 3.6, 4.4, 5.0 and 8.0.4, 8192 on 7.0.48); raise ulimit -n first to raise it
 Note: active / reads / writes / long count only operations running right now ($currentOp itself and driver heartbeat long-polls excluded); long means running 10 s or more (longSecs); operations that are neither reads nor writes (index builds, monitoring commands, ...) count as neither
 ```
 
 ```
 > mt.conns({groupBy: 'driver'})
--- db.serverStatus().connections; db.getSiblingDB('admin').aggregate([{$currentOp: {allUsers: true, idleConnections: true}}])
+-- db.serverStatus().connections; getCmdLineOpts: net; hostInfo: maxOpenFiles; getParameter: ingressConnectionEstablishment*; db.getSiblingDB('admin').aggregate([{$currentOp: {allUsers: true, idleConnections: true}}])
      current: 29
    available: 8163
 totalCreated: 158
+       limit: 8192 (maxIncomingConnections not set; the open-file limit decides)
+       used%: 0.4
+maxOpenFiles: 20480
+    rejected: 0
 +--------------------------------+-------+--------+-------+--------+------+-----------------------------------+
 | driver                         | conns | active | reads | writes | long | apps                              |
 +--------------------------------+-------+--------+-------+--------+------+-----------------------------------+
@@ -3025,6 +3043,7 @@ totalCreated: 158
 | MongoDB Internal Client 4.4.30 |     2 |      1 |     0 |      1 |    1 | batch-job, ops-admin              |
 +--------------------------------+-------+--------+-------+--------+------+-----------------------------------+
 2 rows in set
+Note: with maxIncomingConnections not set, the limit comes from the mongod process's open-file limit (ulimit -n), converted differently by version (with an open-file limit of 20480, measured 16384 on 3.6, 4.4, 5.0 and 8.0.4, 8192 on 7.0.48); raise ulimit -n first to raise it
 Note: active / reads / writes / long count only operations running right now ($currentOp itself and driver heartbeat long-polls excluded); long means running 10 s or more (longSecs); operations that are neither reads nor writes (index builds, monitoring commands, ...) count as neither
 ```
 

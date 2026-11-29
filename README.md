@@ -2996,6 +2996,15 @@ mt.conns({longSecs: 60})        // 运行 60 秒以上才算长操作（默认 1
 ```
 
 - 上面几行来自 `db.serverStatus().connections`：`current` 当前连接数，`available` 还能建多少，`totalCreated` 启动以来一共建过多少。
+- 连接上限和相关设置：
+  - `limit`：实际上限，就是 `current + available`。括号里写来源：设了 `net.maxIncomingConnections`；没设，由打开文件数上限决定；或者设了但被打开文件数上限压住了。
+  - `used%`：用掉的比例。到了 `mt.check()` 连接数的 WARN 阈值（默认 80%）时，表下会提示。
+  - `maxOpenFiles`：上限由打开文件数决定时，显示 `hostInfo()` 里的打开文件数上限（有才显示）。没设 `maxIncomingConnections` 时，换算比例各版本不同：打开文件数上限 20480 时，实测 3.6、4.4、5.0、8.0.4 是 16384，7.0.48 是 8192。所以这里不按公式推，直接用 `current + available`。
+  - `rejected`：启动以来因为到了上限被拒绝的连接，有这个字段的版本才显示（实测 7.0.48、8.0.4 有）。
+  - `maxIncomingConnectionsOverride`、`reservedAdminThreads`：设了才显示，前者里的地址不受上限限制。
+  - `ingressRateLimit`、`queuedForEstablishment`、`rateLimitRejected`：建连接限速，7.0、8.0 后来的补丁版本才有（实测 7.0.48 有、8.0.4 没有），打开了才显示。
+  - 多读的是 `getCmdLineOpts`、`hostInfo`、`getParameter`，都是 L1，只在需要时读。
+  - 每个应用最多建多少连接，由驱动的 `maxPoolSize` × 应用实例数决定，服务端看不到。
 - 表格来自 `$currentOp` 聚合（含空闲连接，分批返回，连接再多也不受 16MB 限制）：
   - `conns`：连接数，按 `connectionId` 去重。
   - `active`：其中正在执行操作的，不算 `$currentOp` 自己和驱动心跳的长轮询 `hello`。
@@ -3007,10 +3016,14 @@ mt.conns({longSecs: 60})        // 运行 60 秒以上才算长操作（默认 1
 
 ```
 > mt.conns({groupBy: 'app'})
--- db.serverStatus().connections; db.getSiblingDB('admin').aggregate([{$currentOp: {allUsers: true, idleConnections: true}}])
+-- db.serverStatus().connections; getCmdLineOpts: net; hostInfo: maxOpenFiles; getParameter: ingressConnectionEstablishment*; db.getSiblingDB('admin').aggregate([{$currentOp: {allUsers: true, idleConnections: true}}])
      current: 30
    available: 8162
 totalCreated: 146
+       limit: 8192（没设 maxIncomingConnections，由打开文件数上限决定）
+       used%: 0.4
+maxOpenFiles: 20480
+    rejected: 0
 +----------------+-------+--------+-------+--------+------+---------+--------------------------------+
 | app            | conns | active | reads | writes | long | clients | drivers                        |
 +----------------+-------+--------+-------+--------+------+---------+--------------------------------+
@@ -3021,15 +3034,20 @@ totalCreated: 146
 | ops-admin      |     1 |      0 |     0 |      0 |    0 |       1 | MongoDB Internal Client 4.4.30 |
 +----------------+-------+--------+-------+--------+------+---------+--------------------------------+
 5 rows in set
+注意：没设 maxIncomingConnections 时，上限由 mongod 进程的打开文件数上限（ulimit -n）决定，换算比例各版本不同（打开文件数上限 20480 时，实测 3.6、4.4、5.0、8.0.4 是 16384，7.0.48 是 8192）；要调高得先调 ulimit -n
 注意：active / reads / writes / long 只数这一刻正在执行的操作（不含 $currentOp 自己和驱动心跳的长轮询）；long 是已经运行 10 秒以上的（longSecs）；分不出读写的（建索引、监控命令等）两边都不算
 ```
 
 ```
 > mt.conns({groupBy: 'driver'})
--- db.serverStatus().connections; db.getSiblingDB('admin').aggregate([{$currentOp: {allUsers: true, idleConnections: true}}])
+-- db.serverStatus().connections; getCmdLineOpts: net; hostInfo: maxOpenFiles; getParameter: ingressConnectionEstablishment*; db.getSiblingDB('admin').aggregate([{$currentOp: {allUsers: true, idleConnections: true}}])
      current: 29
    available: 8163
 totalCreated: 150
+       limit: 8192（没设 maxIncomingConnections，由打开文件数上限决定）
+       used%: 0.4
+maxOpenFiles: 20480
+    rejected: 0
 +--------------------------------+-------+--------+-------+--------+------+-----------------------------------+
 | driver                         | conns | active | reads | writes | long | apps                              |
 +--------------------------------+-------+--------+-------+--------+------+-----------------------------------+
@@ -3037,6 +3055,7 @@ totalCreated: 150
 | MongoDB Internal Client 4.4.30 |     2 |      1 |     0 |      1 |    1 | batch-job, ops-admin              |
 +--------------------------------+-------+--------+-------+--------+------+-----------------------------------+
 2 rows in set
+注意：没设 maxIncomingConnections 时，上限由 mongod 进程的打开文件数上限（ulimit -n）决定，换算比例各版本不同（打开文件数上限 20480 时，实测 3.6、4.4、5.0、8.0.4 是 16384，7.0.48 是 8192）；要调高得先调 ulimit -n
 注意：active / reads / writes / long 只数这一刻正在执行的操作（不含 $currentOp 自己和驱动心跳的长轮询）；long 是已经运行 10 秒以上的（longSecs）；分不出读写的（建索引、监控命令等）两边都不算
 ```
 
