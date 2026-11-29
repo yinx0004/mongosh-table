@@ -223,12 +223,38 @@ jobs:
           if [ "${{ matrix.shell }}" = mongo ]; then export MONGO_SHELL=mongo; fi
           test/concern.sh mongo:${{ matrix.mongodb }} ${{ matrix.client }}
 
+  # mt.rsconf() failure simulation on a five-member replica set (test/rsfail.sh):
+  # members are stopped in turn and what it calls UNAVAILABLE is checked against
+  # real majority writes and elections.
+  rsfail:
+    name: rsfail ${{ matrix.mongodb }} / ${{ matrix.shell }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - mongodb: '3.6'
+            shell: mongo
+            client: mongo:3.6
+          - mongodb: '4.4'
+            shell: mongosh 1.x
+            client: mongo:6.0.4   # mongosh 1.8.0
+          - mongodb: '8.0'
+            shell: mongosh 2.x
+            client: mongo:8.0
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run test/rsfail.js
+        run: |
+          if [ "${{ matrix.shell }}" = mongo ]; then export MONGO_SHELL=mongo; fi
+          test/rsfail.sh mongo:${{ matrix.mongodb }} ${{ matrix.client }}
+
   # One stable check name for branch protection, so the jobs above can change
   # without editing the required checks.
   compat:
     name: compat
     if: always()
-    needs: [test, format, legacy, sharded, auth, flow, isync, concern]
+    needs: [test, format, legacy, sharded, auth, flow, isync, concern, rsfail]
     runs-on: ubuntu-latest
     steps:
       - name: All jobs passed
@@ -241,3 +267,4 @@ jobs:
           test "${{ needs.flow.result }}" = success
           test "${{ needs.isync.result }}" = success
           test "${{ needs.concern.result }}" = success
+          test "${{ needs.rsfail.result }}" = success

@@ -403,19 +403,19 @@ mt.config({tz: '+08:00', limit: 100})        // change them for this session
 +-----------------------------+------+----------------------------------+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+
 
 ── Replication ──
-+-------------------------------+---------------------------------------+--------------------------------------------------------------+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+
-| command                       | cost                                  | mysql                                                        | description                                                                                                                                                                                                                                    |
-+-------------------------------+---------------------------------------+--------------------------------------------------------------+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+
-| mt.repl()                     | L2                                    | SHOW SLAVE STATUS                                            | Replica set members, replication lag (seconds), sync source                                                                                                                                                                                    |
-| mt.rsconf()                   | L1                                    | SHOW SLAVE HOSTS                                             | Replica set configuration (rs.conf()): each member's priority, votes, hidden, delay, tags and current state, election settings, default read/write concern; notes an even number of voters, arbiters, and delayed members that vote            |
-| mt.elections({history})       | L2 (history L3, history, hours: 0 L4) | MHA / orchestrator failover history                          | Elections: who became primary when, why, and how soon writes were possible, plus elections by cause since startup; history: true for the primary changes in the oplog                                                                          |
-| mt.concern()                  | L2                                    | SHOW VARIABLES LIKE 'rpl_semi_sync%' / transaction_isolation | Read and write concern at each level: server defaults (and where they come from), write concern modes, this connection, how often each level is used (write concerns need a startup option), running operations that set one                   |
-| mt.flow({interval})           | L2                                    | Group Replication flow control                               | Flow control: on or off, throttling or not, majority lag, wait time (per second), times throttled; how far each member is behind; operations held up and how many times they waited                                                            |
-| mt.initialSync({all})         | L2                                    | CLONE plugin progress (clone_status)                         | Initial sync progress: sync source, phase, data copied, time left (4.2+), oplog start / end and buffer, ops applied, failures and retries; per database and the collections being copied; all = every collection                               |
-| mt.oplog()                    | L2                                    | SHOW BINARY LOGS                                             | Oplog size and how much time it covers                                                                                                                                                                                                         |
-| mt.shards('db')               | L3 ('db' L2)                          | sh.status()                                                  | Sharded cluster (on a mongos): balancer, each shard's draining state, zones, chunks, data size and the databases it is primary for, each sharded collection's key and chunk distribution; pass 'db' for one database's collections             |
-| mt.balancer('ns', {hours, n}) | L2                                    | sh.status() migration results                                | Balancer and recent chunk migrations: collection, from / to, range, documents, duration and result of each, migrations in progress, balancer rounds; hours = how far back (24 by default), n = max rows, ns = db or collection; needs a mongos |
-+-------------------------------+---------------------------------------+--------------------------------------------------------------+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+
++-------------------------------+---------------------------------------+--------------------------------------------------------------+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+
+| command                       | cost                                  | mysql                                                        | description                                                                                                                                                                                                                                                                                                                              |
++-------------------------------+---------------------------------------+--------------------------------------------------------------+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+
+| mt.repl()                     | L2                                    | SHOW SLAVE STATUS                                            | Replica set members, replication lag (seconds), sync source                                                                                                                                                                                                                                                                              |
+| mt.rsconf({failures, remove}) | L1                                    | SHOW SLAVE HOSTS                                             | Replica set configuration (rs.conf()): each member's priority, votes, hidden, delay, tags and current state, election settings, default read/write concern, and how many failures elections / majority writes / data copies tolerate; failures, unavailable, remove and domain simulate members or a site going down, or members removed |
+| mt.elections({history})       | L2 (history L3, history, hours: 0 L4) | MHA / orchestrator failover history                          | Elections: who became primary when, why, and how soon writes were possible, plus elections by cause since startup; history: true for the primary changes in the oplog                                                                                                                                                                    |
+| mt.concern()                  | L2                                    | SHOW VARIABLES LIKE 'rpl_semi_sync%' / transaction_isolation | Read and write concern at each level: server defaults (and where they come from), write concern modes, this connection, how often each level is used (write concerns need a startup option), running operations that set one                                                                                                             |
+| mt.flow({interval})           | L2                                    | Group Replication flow control                               | Flow control: on or off, throttling or not, majority lag, wait time (per second), times throttled; how far each member is behind; operations held up and how many times they waited                                                                                                                                                      |
+| mt.initialSync({all})         | L2                                    | CLONE plugin progress (clone_status)                         | Initial sync progress: sync source, phase, data copied, time left (4.2+), oplog start / end and buffer, ops applied, failures and retries; per database and the collections being copied; all = every collection                                                                                                                         |
+| mt.oplog()                    | L2                                    | SHOW BINARY LOGS                                             | Oplog size and how much time it covers                                                                                                                                                                                                                                                                                                   |
+| mt.shards('db')               | L3 ('db' L2)                          | sh.status()                                                  | Sharded cluster (on a mongos): balancer, each shard's draining state, zones, chunks, data size and the databases it is primary for, each sharded collection's key and chunk distribution; pass 'db' for one database's collections                                                                                                       |
+| mt.balancer('ns', {hours, n}) | L2                                    | sh.status() migration results                                | Balancer and recent chunk migrations: collection, from / to, range, documents, duration and result of each, migrations in progress, balancer rounds; hours = how far back (24 by default), n = max rows, ns = db or collection; needs a mongos                                                                                           |
++-------------------------------+---------------------------------------+--------------------------------------------------------------+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+
 
 cost is the cost level (static, from what the command runs): L0 client-side only; L1 light server-level status commands; L2 bounded diagnostic reads; L3 heavier, with limits (walking collections, oplog history, document sampling); L4 may scan widely. In parentheses: the level with that option. mt.help('name') says what each command reads; L3 and L4 paths fall back or do not run when the server is under pressure (the pressure guard), and {ignorePressure: true} runs them anyway
 All accept t() options such as {cols: ...} or {vertical: true}; mt.config({showCmd: false}) hides the native command
@@ -2168,11 +2168,15 @@ Note: applying cannot keep up with fetching: the buffer grows by 249 entries a s
 
 ### mt.rsconf(): replica set configuration
 
-`rs.conf()` as a table, with each member's current state (`rs.status()`) and the default read/write concern (4.4+); roughly `SHOW SLAVE HOSTS` plus the replication settings.
+`rs.conf()` as a table, with each member's current state (`rs.status()`) and the default read/write concern (4.4+); roughly `SHOW SLAVE HOSTS` plus the replication settings. The header also works out how many members elections, majority writes and data copies can each lose; with a simulation option it lists what happens when a member or a site becomes unavailable, or after members are removed.
 
 ```js
-mt.rsconf()                                // member configuration and election settings
-mt.rsconf({cols: 'host,priority,votes'})   // only some columns
+mt.rsconf()                                            // members, election settings, tolerance
+mt.rsconf({failures: 1})                               // each member failing on its own
+mt.rsconf({unavailable: ['db2:27017', 'db3:27017']})   // these down at once (crash, network, maintenance)
+mt.rsconf({remove: 'db4:27017'})                       // after removing it from the configuration (worked out in memory)
+mt.rsconf({domain: 'dc'})                              // group by tags.dc, each site unavailable as a whole
+mt.rsconf({cols: 'host,priority,votes'})               // only some columns of the member table
 ```
 
 | Field | Meaning |
@@ -2180,18 +2184,20 @@ mt.rsconf({cols: 'host,priority,votes'})   // only some columns
 | header | set, version, term (4.4+), chainingAllowed, election and heartbeat timeouts, `majorityJournalDefault` (`writeConcernMajorityJournalDefault`), custom write concern modes, default read/write concern (4.4+, with the source in parentheses: `implicit`, or `global` if set with setDefaultRWConcern) |
 | `electionMajority` | votes needed to elect a primary / voting members |
 | `writeMajority` | acknowledgements a `w: 'majority'` write needs / voting data-bearing members (arbiters excluded). The number needed is the smaller of the voting majority and the voting data-bearing members, the same as `writeMajorityCount` in `rs.status()` |
+| `electable` | members that can be elected by configuration (priority > 0), and the eligible candidates now (online, PRIMARY / SECONDARY) |
+| `tolerance` | configured (all healthy) and now: how many more members elections (quorum: enough votes; electability: a candidate), majority writes and data copies can each lose; UNAVAILABLE with the reason when it already fails |
 | `id` / `host` | member id, address |
 | `state` | current state (from `rs.status()`) |
 | `priority` / `votes` | election priority, whether it votes |
 | `arbiter` / `hidden` / `delay` / `buildIndexes` / `tags` | arbiter, hidden, replication delay, no index builds, tags; each column shows only when some member uses it |
 
-Below is a set with 3 data-bearing members and an arbiter; `db3` is a hidden backup member delayed by an hour that still votes. The last three lines point out these configuration problems:
+Below is a set with 3 data-bearing members and an arbiter; `db3` is a hidden backup member delayed by an hour that still votes. `tolerance` says majority writes cannot lose a single member, and the last three lines point out these configuration problems:
 
 ```
 > mt.rsconf()
 -- rs.conf(); rs.status(); db.adminCommand({getDefaultRWConcern: 1})
                     set: rs0
-                version: 2
+                version: 1
                    term: 1
         protocolVersion: 1
         chainingAllowed: true
@@ -2199,10 +2205,11 @@ Below is a set with 3 data-bearing members and an arbiter; `db3` is a hidden bac
 heartbeatIntervalMillis: 2000
    catchUpTimeoutMillis: -1
  majorityJournalDefault: true
-    defaultWriteConcern: {w: 1, wtimeout: 0} (global)
      defaultReadConcern: {level: local} (implicit)
        electionMajority: 3 / 4
           writeMajority: 3 / 3
+              electable: configured 2 (db1:27017, db2:27017), now 2 (db1:27017, db2:27017)
+              tolerance: configured: election 1 (quorum 1, electability 1), majority writes 0, data copies 1; now: same as configured
 +----+-----------+-----------+----------+-------+---------+--------+-------+--------------+
 | id | host      | state     | priority | votes | arbiter | hidden | delay | tags         |
 +----+-----------+-----------+----------+-------+---------+--------+-------+--------------+
@@ -2217,13 +2224,51 @@ Note: there is an arbiter and only 3 voting data-bearing members, while w: 'majo
 Note: delayed members can vote (db3:27017): w: 'majority' writes need 3 voting data-bearing members, only 2 of which are not delayed, so every majority write waits for a delayed member, at least 1h 0m longer; consider votes: 0
 ```
 
+`failures: 1` lists the outcome of each member failing on its own, worst first. With `db1` or `db2` down, a majority write needs 3 acknowledgements and only 2 members can give one (UNAVAILABLE); even now every write waits for `db3`, delayed by an hour (DELAYED):
+
+```
+> mt.rsconf({failures: 1})
+...
+── each member unavailable on its own (failures: 1) ──
++---------------------------------+----------------+----------------------+--------------------------------------+----------------+-----------+
+| scenario                        | quorum         | electable            | majorityWrite                        | copies         | tolerance |
++---------------------------------+----------------+----------------------+--------------------------------------+----------------+-----------+
+| now                             | OK (4, need 3) | db1:27017, db2:27017 | DELAYED (waits for db3:27017, 1h 0m) | 2 (+1 delayed) | 1 / 0 / 1 |
+| db1:27017 unavailable           | OK (3, need 3) | db2:27017            | UNAVAILABLE (acks 2 / 3)             | 1 (+1 delayed) | 0 / — / 0 |
+| db2:27017 unavailable           | OK (3, need 3) | db1:27017            | UNAVAILABLE (acks 2 / 3)             | 1 (+1 delayed) | 0 / — / 0 |
+| db3:27017 (delayed) unavailable | OK (3, need 3) | db1:27017, db2:27017 | UNAVAILABLE (acks 2 / 3)             | 2              | 0 / — / 1 |
+| arb:27017 (arbiter) unavailable | OK (3, need 3) | db1:27017, db2:27017 | DELAYED (waits for db3:27017, 1h 0m) | 2 (+1 delayed) | 0 / 0 / 1 |
++---------------------------------+----------------+----------------------+--------------------------------------+----------------+-----------+
+5 rows in set
+Note: an even number of voting members (4): it tolerates no more failures than one member fewer would; use an odd number
+Note: there is an arbiter and only 3 voting data-bearing members, while w: 'majority' writes need 3 acknowledgements: with any data-bearing member down or behind, majority writes cannot be acknowledged, the majority commit point stalls and cache pressure grows; a data-bearing member in place of the arbiter is better
+Note: delayed members can vote (db3:27017): w: 'majority' writes need 3 voting data-bearing members, only 2 of which are not delayed, so every majority write waits for a delayed member, at least 1h 0m longer; consider votes: 0
+Note: tolerance is how many more members can fail in that scenario: election / majority writes / data copies; — means already UNAVAILABLE, a～b is the range when some member is uncertain
+Note: OK is worked out from the configuration and the votes, assuming the remaining members reach each other: it does not guarantee a primary is elected or a write gets through
+```
+
+| Scenario column | Meaning |
+|---|---|
+| `scenario` | now first, then each scenario, ordered UNAVAILABLE → UNKNOWN → DELAYED → OK |
+| `quorum` | members that can vote, votes needed |
+| `electable` | eligible candidates; just the count above 3 |
+| `majorityWrite` | OK; DELAYED: goes through but waits for delayed members (at least the K-th smallest delay among those needed to make up the majority); UNAVAILABLE: no primary, or not enough members to acknowledge; UNKNOWN: depends on an uncertain member |
+| `copies` | online, PRIMARY / SECONDARY, non-delayed data copies (votes 0 and hidden members count), delayed ones in parentheses; the number of copies says nothing about RPO |
+| `tolerance` | how many more members elections / majority writes / data copies can lose in that scenario; `—` means already UNAVAILABLE, `a～b` is the range when some member is uncertain |
+
+- The simulation sends no extra commands and works everything out in the client; it never runs reconfig or stepDown. It is static: the remaining members are assumed to reach each other, and oplog positions, catch-up and partitions are not considered. "Cannot" is certain; "can" is only a necessary condition. One option at a time.
+- Four abilities per member, worked out separately: votes, is an eligible candidate, acknowledges majority writes, is an online non-delayed data copy. As measured on 3.6 to 8.0:
+  - RECOVERING votes. In maintenance mode it still replicates and acknowledges writes; when too stale it does not, and the state alone does not tell them apart, so whether it acknowledges is taken as unknown. ROLLBACK is treated the same way.
+  - STARTUP2 votes but does not acknowledge writes. From 5.0 a newly added member does not vote until its initial sync finishes; `rs.conf()` does not show it, so it is recognised from the voting member count in `rs.status()`. An existing member going through initial sync again still votes.
+- Uncertain members (missing from `rs.status()`, another config version, an unrecognised state) are worked out both ways; where the results differ it shows UNKNOWN or a range. Without `rs.status()` the scenarios use the configuration.
+- `remove` changes only an in-memory copy of the configuration, then checks the result: no member, no voting member, only arbiters, no priority > 0, or no member left with a tag a write concern mode uses (MongoDB rejects it) is INVALID; too few tag values (the reconfig goes through but writes with that mode fail), several voting members at once from 4.4 (one reconfig each), removing the primary (step it down first) and a change of the implicit default write concern from 5.0 (set one with setDefaultRWConcern first) are noted.
+- `domain` has no default (deployments name the tag differently: dc, region, zone, rack). Members without the tag each count as a failure domain of their own, with a note that the result may be optimistic; when no member has it, it fails and lists the tag keys in the configuration.
 - Notes at the end, worked out from `electionMajority` / `writeMajority`:
   - An even number of voting members: it tolerates no more failures than one member fewer would.
-  - An arbiter: `w: 'majority'` writes tolerate fewer data-bearing members down than elections do. When the voting data-bearing members are no more than the voting majority, not even one may be down, e.g. PSA or the 3 data-bearing members plus an arbiter above; PSSSA tolerates 1 (elections tolerate 2).
+  - An arbiter with voting data-bearing members no more than the voting majority (PSA, or the 3 data-bearing members plus an arbiter above): not even one data-bearing member may be down.
   - A delayed member that votes: when the non-delayed data-bearing members are fewer than `writeMajority` needs, every majority write waits for a delayed member (as above, at least an hour longer); otherwise the note says after how many non-delayed members are down it has to.
-- It looks at the configuration only, not at whether members are healthy now; each member's state is in the `state` column, and replication lag in `mt.repl()`.
-- The delay field is `secondaryDelaySecs` since 5.0 and `slaveDelay` before; both show as `delay`.
-- Replica sets only; on a standalone or a mongos it prints a one-line explanation.
+- Replication lag is in `mt.repl()`. The delay field is `secondaryDelaySecs` since 5.0 and `slaveDelay` before; both show as `delay`.
+- Replica sets only; on a standalone or a mongos it prints a one-line explanation. On a secondary, "now" is that member's view (the header shows `seenFrom`).
 
 ### mt.elections(): elections and primary changes
 

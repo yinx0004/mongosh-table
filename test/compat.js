@@ -1267,8 +1267,11 @@ var rsDl = { priority: 0, hidden: true, secondaryDelaySecs: 3600 };
 run('mt.rsconf PSS', function () { print(rsNotes([rsD(0), rsD(1), rsD(2)])); }, ['electionMajority: 2 / 3\nwriteMajority: 2 / 3']);
 run('mt.rsconf PSA', function () { print(rsNotes([rsD(0), rsD(1), rsA(2)])); }, [
   'writeMajority: 2 / 2\n注意：有仲裁节点，有投票权的数据节点只有 2 个，w: \'majority\' 的写入要 2 个确认：任何一个数据节点挂掉或者跟不上，majority 写入就等不到确认']);
-run('mt.rsconf PSSSA', function () { print(rsNotes([rsD(0), rsD(1), rsD(2), rsD(3), rsA(4)])); }, [
-  'electionMajority: 3 / 5\nwriteMajority: 3 / 4\n注意：有仲裁节点：选举能容忍挂掉 2 个成员，w: \'majority\' 的写入只能容忍挂掉 1 个有投票权的数据节点']);
+// 有仲裁节点时写入能容忍的比选举少：写在表头的 tolerance 里，不再单独提示
+run('mt.rsconf PSSSA', function () {
+  var out = capOut(function () { mt.rsconf({ showCmd: false, _members: [rsD(0), rsD(1), rsD(2), rsD(3), rsA(4)] }); });
+  print(/tolerance: 配置：选举 2（Quorum 2、Electability 3）、majority 写入 1、数据副本 3；现在：同配置\n/.test(out) && !/注意/.test(out) ? 'tolerance, no notes' : out);
+}, ['tolerance, no notes']);
 run('mt.rsconf delayed always', function () { print(rsNotes([rsD(0), rsD(1), rsD(2, rsDl), rsA(3)])); }, [
   '注意：有投票权的成员是偶数个（4 个）', '注意：有仲裁节点，有投票权的数据节点只有 3 个，w: \'majority\' 的写入要 3 个确认',
   '注意：延迟成员有投票权（d2:27017）：w: \'majority\' 的写入要 3 个有投票权的数据节点确认，不延迟的只有 2 个，所以每次都要等延迟成员，至少多等 1h 0m']);
@@ -1278,8 +1281,150 @@ run('mt.rsconf non-voting', function () { var x = rsNotes([rsD(0), rsD(1), rsD(2
 run('mt.rsconf en', function () {
   mt.config({ lang: 'en' });
   try { print(rsNotes([rsD(0), rsD(1), rsD(2), rsD(3), rsA(4)])); print(rsNotes([rsD(0), rsD(1), rsD(2), rsD(3, rsDl)])); } finally { mt.config({ lang: 'zh' }); }
-}, ["Note: there is an arbiter: elections tolerate 2 members down, but w: 'majority' writes tolerate only 1 voting data-bearing member down",
-  "Note: delayed members can vote (d3:27017): once 1 non-delayed data-bearing member is down, w: 'majority' writes wait for a delayed member, at least 1h 0m longer"]);
+}, ["Note: delayed members can vote (d3:27017): once 1 non-delayed data-bearing member is down, w: 'majority' writes wait for a delayed member, at least 1h 0m longer"]);
+run('mt.rsconf sim en', function () {
+  mt.config({ lang: 'en' });
+  try { mt.rsconf({ showCmd: false, _members: [rsD(0), rsD(1), rsA(2)], failures: 1 }); } finally { mt.config({ lang: 'zh' }); }
+}, ['tolerance: configured: election 1 (quorum 1, electability 1), majority writes 0, data copies 1; now: same as configured',
+  '── each member unavailable on its own (failures: 1) ──', '| d0:27017 unavailable ', 'UNAVAILABLE (acks 1 / 2)', '| a2:27017 (arbiter) unavailable ']);
+// mt.rsconf 故障模拟：_members 给配置，_status 给 rs.status()（不给时当作都正常），_settings 给 settings，_rwc 给默认读写关注。
+// 每一格的期望值按设计文档的规则手算
+function rsSim(o) { return capOut(function () { mt.rsconf(Object.assign({ showCmd: false }, o)); }); }
+function rsSt(ms, st, extra) {
+  return Object.assign({ ok: 1, members: ms.map(function (x, k) {
+    var s = st[k] || (x.arbiterOnly ? 'ARBITER' : k === 0 ? 'PRIMARY' : 'SECONDARY');
+    return { _id: x._id, name: x.host, health: s === 'DOWN' ? 0 : 1, stateStr: s === 'DOWN' ? '(not reachable/healthy)' : s, configVersion: 1 };
+  }) }, extra || {});
+}
+// 表格的列宽随内容变：比较时把连续空格当成一个
+function rsHas(out, list) {
+  var sp = function (x) { return x.replace(/ +/g, ' '); }, o2 = sp(out), miss = list.filter(function (x) { return o2.indexOf(sp(x)) < 0; });
+  return miss.length ? 'missing ' + JSON.stringify(miss) + '\n' + out : 'ok';
+}
+var rsPSS = [rsD(0), rsD(1), rsD(2)], rsPSA = [rsD(0), rsD(1), rsA(2)];
+run('mt.rsconf sim PSS', function () {
+  print(rsHas(rsSim({ _members: rsPSS }), ['electable: 配置 3（d0:27017、d1:27017、d2:27017），现在 3（d0:27017、d1:27017、d2:27017）',
+    'tolerance: 配置：选举 1（Quorum 1、Electability 2）、majority 写入 1、数据副本 2；现在：同配置']));
+}, ['ok']);
+run('mt.rsconf sim PSA failures', function () {
+  var out = rsSim({ _members: rsPSA, failures: 1 });
+  print(rsHas(out, ['tolerance: 配置：选举 1（Quorum 1、Electability 1）、majority 写入 0、数据副本 1；现在：同配置', '── 每个成员单独不可用（failures: 1） ──',
+    '| 现在                    | OK（3，要 2） | d0:27017、d1:27017 | OK                        | 2      | 1 / 0 / 1 |',
+    '| d0:27017 不可用         | OK（2，要 2） | d1:27017           | UNAVAILABLE（确认 1 / 2） | 1      | 0 / — / 0 |',
+    '| d1:27017 不可用         | OK（2，要 2） | d0:27017           | UNAVAILABLE（确认 1 / 2） | 1      | 0 / — / 0 |',
+    '| a2:27017（仲裁） 不可用 | OK（2，要 2） | d0:27017、d1:27017 | OK                        | 2      | 0 / 0 / 1 |',
+    '注意：tolerance 是这个场景下还能再坏几个', '注意：OK 是按配置和票数算的']));
+}, ['ok']);
+// 现在就不满足时写 UNAVAILABLE 和原因，不写 0
+run('mt.rsconf sim PSA secondary down', function () {
+  print(rsHas(rsSim({ _members: rsPSA, _status: rsSt(rsPSA, [null, 'DOWN']) }), ['electable: 配置 2（d0:27017、d1:27017），现在 1（d0:27017）',
+    '现在：选举 0（Quorum 0、Electability 0）、majority 写入 UNAVAILABLE（确认 1 / 2）、数据副本 0']));
+}, ['ok']);
+run('mt.rsconf sim one electable of 7', function () {
+  var ms = [rsD(0)]; for (var i = 1; i < 7; i++) ms.push(rsD(i, { priority: 0 }));
+  print(rsHas(rsSim({ _members: ms }), ['tolerance: 配置：选举 0（Quorum 3、Electability 0）、majority 写入 0、数据副本 6']));
+}, ['ok']);
+// 例一：PSA + 有投票权的延迟成员 + votes 0；DELAYED 和 rsDelayAlways 来自同一个函数，严重的排在前面
+run('mt.rsconf sim example 1', function () {
+  var ms = [rsD(1, { priority: 2 }), rsD(2), rsA(3), rsD(4, { priority: 0, hidden: true, secondaryDelaySecs: 30 }), rsD(5, { priority: 0, votes: 0 })];
+  var out = rsSim({ _members: ms, failures: 1 }), rows = out.split('\n').filter(function (l) { return /^\| (现在|.* 不可用) /.test(l); });
+  print(rsHas(out, ['| 现在                    | OK（4，要 3） | d1:27017、d2:27017 | DELAYED（要等 d4:27017，30s） | 3（+延迟 1） | 1 / 0 / 2 |',
+    '| d1:27017 不可用          | OK（3，要 3） | d2:27017           | UNAVAILABLE（确认 2 / 3）     | 2（+延迟 1） | 0 / — / 1 |',
+    '| d4:27017（延迟） 不可用  | OK（3，要 3） | d1:27017、d2:27017 | UNAVAILABLE（确认 2 / 3）     | 3            | 0 / — / 2 |',
+    '| a3:27017（仲裁） 不可用  | OK（3，要 3） | d1:27017、d2:27017 | DELAYED（要等 d4:27017，30s） | 3（+延迟 1） | 0 / 0 / 2 |',
+    '| d5:27017（votes 0） 不可用 | OK（4，要 3） | d1:27017、d2:27017 | DELAYED（要等 d4:27017，30s） | 2（+延迟 1） | 1 / 0 / 1 |',
+    '注意：延迟成员有投票权（d4:27017）：w: \'majority\' 的写入要 3 个有投票权的数据节点确认，不延迟的只有 2 个，所以每次都要等延迟成员，至少多等 30s']));
+  print(rows.map(function (l) { return /UNAVAILABLE/.test(l) ? 'U' : /DELAYED/.test(l) ? 'D' : 'O'; }).join(''));
+}, ['ok', 'DUUUDD']);
+// 例三：一个机房 3 个成员，另一个 1 个，还有一个没有 dc 标签
+run('mt.rsconf sim domain', function () {
+  var ms = [rsD(1, { tags: { dc: '1' } }), rsD(2, { tags: { dc: '1' } }), rsD(3, { tags: { dc: '1' } }), rsD(4, { tags: { dc: '2' } }), rsD(5)];
+  var out = rsSim({ _members: ms, domain: 'dc', maxCol: 80 });
+  print(rsHas(out, ['── 每个故障域整体不可用（domain: dc） ──', '| 1 不可用（d1:27017、d2:27017、d3:27017） | UNAVAILABLE（2，要 3） | d4:27017、d5:27017 | UNAVAILABLE（没有主节点） | 2      | — / — / 1 |',
+    '| 2 不可用（d4:27017）', '| d5:27017（没有 dc 标签） 不可用 | OK（4，要 3）', '注意：d5:27017 没有 dc 标签，各自单独算一个故障域']));
+  print(capOut(function () { mt.rsconf({ _members: [rsD(0, { tags: { rack: 'r1' } }), rsD(1)], domain: 'dc' }); }));
+}, ['ok', 'mongotab: 没有成员有 dc 标签；配置里的标签键：rack']);
+// P-S-S-S，d3 已经坏了：现在 Quorum 容忍 0，移出配置以后回到 1
+run('mt.rsconf sim remove', function () {
+  var ms = [rsD(0), rsD(1), rsD(2), rsD(3)];
+  print(rsHas(rsSim({ _members: ms, _status: rsSt(ms, [null, null, null, 'DOWN']), remove: 'd3:27017' }), ['electionMajority: 3 / 4 → 2 / 3', 'writeMajority: 3 / 4 → 2 / 3',
+    '| 现在             | OK（3，要 3） | d0:27017、d1:27017、d2:27017 | OK            | 3      | 0 / 0 / 2 |',
+    '| 移除 d3:27017 后 | OK（3，要 2） | d0:27017、d1:27017、d2:27017 | OK            | 3      | 1 / 1 / 2 |', '注意：结果配置合法；一次 reconfig 就行']));
+}, ['ok']);
+run('mt.rsconf sim remove invalid', function () {
+  print(rsHas(rsSim({ _members: [rsD(0), rsA(1)], remove: 'd0:27017' }), ['INVALID（只剩仲裁节点）', '注意：d0:27017 是现在的主节点：先 rs.stepDown()，再移除']));
+  print(rsHas(rsSim({ _members: [rsD(0), rsD(1, { priority: 0 }), rsD(2, { priority: 0 })], remove: 0 }), ['INVALID（不剩 priority > 0 的成员）']));
+  print(rsHas(rsSim({ _members: rsPSS, remove: [0, 1, 2] }), ['注意：移除后的配置 MongoDB 不会接受：一个成员都不剩']));
+}, ['ok\nok\nok']);
+// 4.4 起（rs.status() 有 votingMembersCount）一次 reconfig 只能改变一个投票成员
+run('mt.rsconf sim remove two voters', function () {
+  var ms = [rsD(0), rsD(1), rsD(2), rsD(3), rsD(4)];
+  print(rsHas(rsSim({ _members: ms, _status: rsSt(ms, [], { votingMembersCount: 5, majorityVoteCount: 3, writeMajorityCount: 3 }), remove: ['d0:27017', 'd1:27017'] }),
+    ['注意：移除了 2 个投票成员：4.4 起一次 reconfig 只能改变一个投票成员，要分 2 次', '注意：d0:27017 是现在的主节点']));
+}, ['ok']);
+// 自定义写关注（3.6～8.0 实测）：标签键没了 reconfig 被拒；值不够能改，但写入会失败
+run('mt.rsconf sim remove write concern modes', function () {
+  var ms = [rsD(0), rsD(1, { priority: 0, votes: 0, tags: { dc: '1' } }), rsD(2, { priority: 0, votes: 0, tags: { dc: '2' } }), rsD(3)], st = { getLastErrorModes: { twoDC: { dc: 2 } } };
+  var short = rsSim({ _members: ms, _settings: st, remove: 'd2:27017' });
+  print(rsHas(short, ['注意：写关注模式 twoDC 要 2 个不同的 dc 标签值，移除后只剩 1 个：配置能改，但用这个模式的写入会失败']));
+  print(short.split('有投票权的成员是偶数个').length - 1);   // 现在已经是偶数个：只提示一次
+  print(rsHas(rsSim({ _members: ms, _settings: st, remove: [1, 2] }), ['注意：移除后的配置 MongoDB 不会接受：写关注模式 twoDC 用到的标签 dc 一个成员都没有了']));
+}, ['ok\n1\nok']);
+// 5.0 起没设过集群默认写关注：PSA 去掉仲裁节点会改变隐含默认写关注，reconfig 被拒（8.0.4 实测）
+run('mt.rsconf sim remove implicit write concern', function () {
+  print(rsHas(rsSim({ _members: rsPSA, _rwc: { ok: 1, defaultWriteConcernSource: 'implicit' }, remove: 'a2:27017' }),
+    ['注意：移除后隐含的默认写关注会从 {w: 1} 变成 {w: majority}：5.0 起这样的 reconfig 会被拒绝']));
+  print(/隐含的默认写关注/.test(rsSim({ _members: rsPSA, _rwc: { ok: 1, defaultWriteConcern: { w: 1 }, defaultWriteConcernSource: 'global' }, remove: 'a2:27017' })) ? 'set: no note' : 'cwwc set, no note');
+}, ['ok', 'cwwc set, no note']);
+// rs.status() 取不到：现在是 UNKNOWN，场景按配置算
+run('mt.rsconf sim no status', function () {
+  print(rsHas(rsSim({ _members: rsPSS, _status: { ok: 0, codeName: 'Unauthorized' }, failures: 1 }), ['现在 UNKNOWN', '；现在：UNKNOWN',
+    '| 配置（rs.status() 取不到） | OK（3，要 2）', '注意：rs.status() 取不到（Unauthorized）：现在的状态不明，场景按配置算']));
+}, ['ok']);
+// 不在 rs.status() 里 / 配置版本不同 / 认不出的状态：只把有关的项写成范围或 UNKNOWN，并点名
+run('mt.rsconf sim unknown member', function () {
+  var miss = rsSt(rsPSS, []); miss.members.pop();
+  print(rsHas(rsSim({ _members: rsPSS, _status: miss, failures: 1 }), ['现在 2（d0:27017、d1:27017）（可能还有 d2:27017）',
+    '现在：选举 0～1（Quorum 0～1、Electability 1～2）、majority 写入 0～1、数据副本 1～2', '| 现在                        | OK（2～3，要 2）',
+    '| d0:27017 不可用             | UNKNOWN（1～2，要 2） | d1:27017（可能还有 d2:27017）           | UNKNOWN（d2:27017 的能力不明）', '| d2:27017（状态不明） 不可用 | OK（2，要 2）',
+    '注意：d2:27017 拿不准']));
+  var ver = rsSt(rsPSS, []); ver.members[2].configVersion = 7;
+  var odd = rsSt(rsPSS, [null, null, 'STARTUP']);
+  print(/注意：d2:27017 拿不准/.test(rsSim({ _members: rsPSS, _status: ver })) && /注意：d2:27017 拿不准/.test(rsSim({ _members: rsPSS, _status: odd })) ? 'version, state' : 'missed');
+}, ['ok', 'version, state']);
+// RECOVERING 能投票，能不能确认写入要看原因（UNKNOWN）；STARTUP2 能投票、不能确认写入；两者都不算候选人和副本
+run('mt.rsconf sim RECOVERING STARTUP2', function () {
+  print(rsHas(rsSim({ _members: rsPSS, _status: rsSt(rsPSS, [null, 'RECOVERING']), failures: 1 }), ['现在：选举 1（Quorum 1、Electability 1）、majority 写入 0～1、数据副本 1',
+    '| d0:27017 不可用 | OK（2，要 2） | d2:27017', 'UNKNOWN（d1:27017 的能力不明）', '| d1:27017 不可用 | OK（2，要 2） | d0:27017、d2:27017 | OK ']));
+  print(rsHas(rsSim({ _members: rsPSS, _status: rsSt(rsPSS, [null, null, 'STARTUP2']) }), ['现在：选举 1（Quorum 1、Electability 1）、majority 写入 0、数据副本 1']));
+}, ['ok\nok']);
+// 5.0 起新加的成员初始同步完成前不投票：rs.status() 的投票成员数少几个、STARTUP2 的投票成员正好几个时按新加算；
+// 已有成员重新同步时数目对得上，照样投票；对不上就分不出来，写 UNKNOWN
+run('mt.rsconf sim newlyAdded', function () {
+  var ms = [rsD(0), rsD(1), rsD(2), rsD(3, { priority: 0 })], st2 = [null, null, null, 'STARTUP2'];
+  print(rsHas(rsSim({ _members: ms, _status: rsSt(ms, st2, { votingMembersCount: 3, majorityVoteCount: 2, writeMajorityCount: 2 }) }), ['注意：d3:27017 是新加的成员，初始同步完成前不投票',
+    '现在：选举 1（Quorum 1、Electability 2）、majority 写入 1、数据副本 2']));
+  var re = rsSim({ _members: ms, _status: rsSt(ms, st2, { votingMembersCount: 4, majorityVoteCount: 3, writeMajorityCount: 3 }) });
+  print(!/新加的成员/.test(re) && re.indexOf('现在：选举 1（Quorum 1、Electability 2）、majority 写入 0、数据副本 2') >= 0 ? 'resync votes' : re);
+  var m5 = [rsD(0), rsD(1), rsD(2), rsD(3, { priority: 0 }), rsD(4, { priority: 0 })];
+  print(rsHas(rsSim({ _members: m5, _status: rsSt(m5, [null, null, null, 'STARTUP2', 'STARTUP2'], { votingMembersCount: 4, majorityVoteCount: 3, writeMajorityCount: 3 }) }),
+    ['注意：rs.status() 的投票成员数是 4，配置里是 5，分不出是哪个新加的成员还没同步完', '现在：选举 UNKNOWN、majority 写入 UNKNOWN、数据副本 2']));
+}, ['ok', 'resync votes', 'ok']);
+run('mt.rsconf sim unavailable', function () {
+  print(rsHas(rsSim({ _members: rsPSS, unavailable: [1, 2] }), ['── 这些成员不可用（unavailable） ──',
+    '| d1:27017、d2:27017 不可用 | UNAVAILABLE（1，要 2） | d0:27017                     | UNAVAILABLE（没有主节点） | 1      | — / — / 0 |']));
+}, ['ok']);
+run('mt.rsconf sim errors', function () {
+  mt.rsconf({ _members: rsPSS, failures: 2 });
+  mt.rsconf({ _members: rsPSS, failures: 1, remove: 'd0:27017' });
+  mt.rsconf({ _members: rsPSS, unavailable: 'nope:1' });
+}, ['mongotab: failures 只能是 1', 'mongotab: 故障模拟一次只能用一个选项（failures、unavailable、remove、domain），给了 failures、remove：请分开跑',
+  'mongotab: 找不到成员 nope:1；现有成员：d0:27017 (_id 0)、d1:27017 (_id 1)、d2:27017 (_id 2)']);
+// 服务端的多数派计数（4.4 起）和这里算的对照：测试用的单节点副本集上应该一致
+run('mt.rsconf sim server counts', function () {
+  var out = rsSim({ failures: 1 });
+  print(/rs\.status\(\) 的 majorityVoteCount/.test(out) ? out : /── 每个成员单独不可用（failures: 1） ──/.test(out) ? 'counts agree' : out);
+}, ['counts agree']);
 run('mt.engine cols', function () {
   var out = capOut(function () { mt.engine({ cols: 'checkpoint', interval: 0, showCmd: false }); });
   print(/checkpoint\.count:/.test(out) && !/cache\./.test(out) ? 'only checkpoint' : out);
