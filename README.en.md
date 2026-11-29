@@ -2217,8 +2217,8 @@ mt.rsconf({cols: 'host,priority,votes'})               // only some columns of t
 | header | set, version, term (4.4+), chainingAllowed, election and heartbeat timeouts, `majorityJournalDefault` (`writeConcernMajorityJournalDefault`), custom write concern modes, default read/write concern (4.4+, with the source in parentheses: `implicit`, or `global` if set with setDefaultRWConcern) |
 | `electionMajority` | votes needed to elect a primary / voting members |
 | `writeMajority` | acknowledgements a `w: 'majority'` write needs / voting data-bearing members (arbiters excluded). The number needed is the smaller of the voting majority and the voting data-bearing members, the same as `writeMajorityCount` in `rs.status()` |
-| `electable` | members that can be elected by configuration (priority > 0), and the eligible candidates now (online, PRIMARY / SECONDARY) |
-| `tolerance` | configured (all healthy) and now: how many more members elections (quorum: enough votes; electability: a candidate), majority writes and data copies can each lose; UNAVAILABLE with the reason when it already fails |
+| `electable` | members that can be elected by configuration (priority > 0), and the eligible candidates now (online, PRIMARY / SECONDARY); "same as configured" when nothing changed; only the count when there are many members or the addresses are long (e.g. IPv6) |
+| `tolerance` | how many more members can fail and it still works, configured (all healthy) and now. Elections: how many can fail, with the limit by votes (enough voters for a majority) and by candidates (someone left to elect) in parentheses, the smaller one counting; then majority writes and data copies. UNAVAILABLE with the reason when it already fails |
 | `id` / `host` | member id, address |
 | `state` | current state (from `rs.status()`) |
 | `priority` / `votes` | election priority, whether it votes |
@@ -2241,8 +2241,8 @@ heartbeatIntervalMillis: 2000
      defaultReadConcern: {level: local} (implicit)
        electionMajority: 3 / 4
           writeMajority: 3 / 3
-              electable: configured 2 (db1:27017, db2:27017), now 2 (db1:27017, db2:27017)
-              tolerance: configured: election 1 (quorum 1, electability 1), majority writes 0, data copies 1; now: same as configured
+              electable: configured: 2 (db1:27017, db2:27017); now: same as configured
+              tolerance: configured: election can lose 1 (by votes 1, by candidates 1), majority writes can lose 0, data copies can lose 1; now: same as configured
 +----+-----------+-----------+----------+-------+---------+--------+-------+--------------+
 | id | host      | state     | priority | votes | arbiter | hidden | delay | tags         |
 +----+-----------+-----------+----------+-------+---------+--------+-------+--------------+

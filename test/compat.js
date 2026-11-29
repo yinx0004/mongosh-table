@@ -1370,7 +1370,7 @@ run('mt.rsconf PSA', function () { print(rsNotes([rsD(0), rsD(1), rsA(2)])); }, 
 // 有仲裁节点时写入能容忍的比选举少：写在表头的 tolerance 里，不再单独提示
 run('mt.rsconf PSSSA', function () {
   var out = capOut(function () { mt.rsconf({ showCmd: false, _members: [rsD(0), rsD(1), rsD(2), rsD(3), rsA(4)] }); });
-  print(/tolerance: 配置：选举 2（Quorum 2、Electability 3）、majority 写入 1、数据副本 3；现在：同配置\n/.test(out) && !/注意/.test(out) ? 'tolerance, no notes' : out);
+  print(/tolerance: 配置：选举还能挂 2 个（按票数 2、按候选人 3），majority 写入还能挂 1 个，数据副本还能挂 3 个；现在：同配置\n/.test(out) && !/注意/.test(out) ? 'tolerance, no notes' : out);
 }, ['tolerance, no notes']);
 run('mt.rsconf delayed always', function () { print(rsNotes([rsD(0), rsD(1), rsD(2, rsDl), rsA(3)])); }, [
   '注意：有投票权的成员是偶数个（4 个）', '注意：有仲裁节点，有投票权的数据节点只有 3 个，w: \'majority\' 的写入要 3 个确认',
@@ -1385,7 +1385,7 @@ run('mt.rsconf en', function () {
 run('mt.rsconf sim en', function () {
   mt.config({ lang: 'en' });
   try { mt.rsconf({ showCmd: false, _members: [rsD(0), rsD(1), rsA(2)], failures: 1 }); } finally { mt.config({ lang: 'zh' }); }
-}, ['tolerance: configured: election 1 (quorum 1, electability 1), majority writes 0, data copies 1; now: same as configured',
+}, ['tolerance: configured: election can lose 1 (by votes 1, by candidates 1), majority writes can lose 0, data copies can lose 1; now: same as configured',
   '── each member unavailable on its own (failures: 1) ──', '| d0:27017 unavailable ', 'UNAVAILABLE (acks 1 / 2)', '| a2:27017 (arbiter) unavailable ']);
 // mt.rsconf 故障模拟：_members 给配置，_status 给 rs.status()（不给时当作都正常），_settings 给 settings，_rwc 给默认读写关注。
 // 每一格的期望值按设计文档的规则手算
@@ -1403,12 +1403,12 @@ function rsHas(out, list) {
 }
 var rsPSS = [rsD(0), rsD(1), rsD(2)], rsPSA = [rsD(0), rsD(1), rsA(2)];
 run('mt.rsconf sim PSS', function () {
-  print(rsHas(rsSim({ _members: rsPSS }), ['electable: 配置 3（d0:27017、d1:27017、d2:27017），现在 3（d0:27017、d1:27017、d2:27017）',
-    'tolerance: 配置：选举 1（Quorum 1、Electability 2）、majority 写入 1、数据副本 2；现在：同配置']));
+  print(rsHas(rsSim({ _members: rsPSS }), ['electable: 配置：3（d0:27017、d1:27017、d2:27017）；现在：同配置',
+    'tolerance: 配置：选举还能挂 1 个（按票数 1、按候选人 2），majority 写入还能挂 1 个，数据副本还能挂 2 个；现在：同配置']));
 }, ['ok']);
 run('mt.rsconf sim PSA failures', function () {
   var out = rsSim({ _members: rsPSA, failures: 1 });
-  print(rsHas(out, ['tolerance: 配置：选举 1（Quorum 1、Electability 1）、majority 写入 0、数据副本 1；现在：同配置', '── 每个成员单独不可用（failures: 1） ──',
+  print(rsHas(out, ['tolerance: 配置：选举还能挂 1 个（按票数 1、按候选人 1），majority 写入还能挂 0 个，数据副本还能挂 1 个；现在：同配置', '── 每个成员单独不可用（failures: 1） ──',
     '| 现在                    | OK（3，要 2） | d0:27017、d1:27017 | OK                        | 2      | 1 / 0 / 1 |',
     '| d0:27017 不可用         | OK（2，要 2） | d1:27017           | UNAVAILABLE（确认 1 / 2） | 1      | 0 / — / 0 |',
     '| d1:27017 不可用         | OK（2，要 2） | d0:27017           | UNAVAILABLE（确认 1 / 2） | 1      | 0 / — / 0 |',
@@ -1417,12 +1417,12 @@ run('mt.rsconf sim PSA failures', function () {
 }, ['ok']);
 // 现在就不满足时写 UNAVAILABLE 和原因，不写 0
 run('mt.rsconf sim PSA secondary down', function () {
-  print(rsHas(rsSim({ _members: rsPSA, _status: rsSt(rsPSA, [null, 'DOWN']) }), ['electable: 配置 2（d0:27017、d1:27017），现在 1（d0:27017）',
-    '现在：选举 0（Quorum 0、Electability 0）、majority 写入 UNAVAILABLE（确认 1 / 2）、数据副本 0']));
+  print(rsHas(rsSim({ _members: rsPSA, _status: rsSt(rsPSA, [null, 'DOWN']) }), ['electable: 配置：2（d0:27017、d1:27017）；现在：1（d0:27017）',
+    '现在：选举还能挂 0 个（按票数 0、按候选人 0），majority 写入 UNAVAILABLE（确认 1 / 2），数据副本还能挂 0 个']));
 }, ['ok']);
 run('mt.rsconf sim one electable of 7', function () {
   var ms = [rsD(0)]; for (var i = 1; i < 7; i++) ms.push(rsD(i, { priority: 0 }));
-  print(rsHas(rsSim({ _members: ms }), ['tolerance: 配置：选举 0（Quorum 3、Electability 0）、majority 写入 0、数据副本 6']));
+  print(rsHas(rsSim({ _members: ms }), ['tolerance: 配置：选举还能挂 0 个（按票数 3、按候选人 0），majority 写入还能挂 0 个，数据副本还能挂 6 个']));
 }, ['ok']);
 // 例一：PSA + 有投票权的延迟成员 + votes 0；DELAYED 和 rsDelayAlways 来自同一个函数，严重的排在前面
 run('mt.rsconf sim example 1', function () {
@@ -1478,14 +1478,14 @@ run('mt.rsconf sim remove implicit write concern', function () {
 }, ['ok', 'cwwc set, no note']);
 // rs.status() 取不到：现在是 UNKNOWN，场景按配置算
 run('mt.rsconf sim no status', function () {
-  print(rsHas(rsSim({ _members: rsPSS, _status: { ok: 0, codeName: 'Unauthorized' }, failures: 1 }), ['现在 UNKNOWN', '；现在：UNKNOWN',
+  print(rsHas(rsSim({ _members: rsPSS, _status: { ok: 0, codeName: 'Unauthorized' }, failures: 1 }), ['现在：UNKNOWN', '；现在：UNKNOWN',
     '| 配置（rs.status() 取不到） | OK（3，要 2）', '注意：rs.status() 取不到（Unauthorized）：现在的状态不明，场景按配置算']));
 }, ['ok']);
 // 不在 rs.status() 里 / 配置版本不同 / 认不出的状态：只把有关的项写成范围或 UNKNOWN，并点名
 run('mt.rsconf sim unknown member', function () {
   var miss = rsSt(rsPSS, []); miss.members.pop();
-  print(rsHas(rsSim({ _members: rsPSS, _status: miss, failures: 1 }), ['现在 2（d0:27017、d1:27017）（可能还有 d2:27017）',
-    '现在：选举 0～1（Quorum 0～1、Electability 1～2）、majority 写入 0～1、数据副本 1～2', '| 现在                        | OK（2～3，要 2）',
+  print(rsHas(rsSim({ _members: rsPSS, _status: miss, failures: 1 }), ['现在：2（d0:27017、d1:27017）（可能还有 d2:27017）',
+    '现在：选举还能挂 0～1 个（按票数 0～1、按候选人 1～2），majority 写入还能挂 0～1 个，数据副本还能挂 1～2 个', '| 现在                        | OK（2～3，要 2）',
     '| d0:27017 不可用             | UNKNOWN（1～2，要 2） | d1:27017（可能还有 d2:27017）           | UNKNOWN（d2:27017 的能力不明）', '| d2:27017（状态不明） 不可用 | OK（2，要 2）',
     '注意：d2:27017 拿不准']));
   var ver = rsSt(rsPSS, []); ver.members[2].configVersion = 7;
@@ -1494,22 +1494,28 @@ run('mt.rsconf sim unknown member', function () {
 }, ['ok', 'version, state']);
 // RECOVERING 能投票，能不能确认写入要看原因（UNKNOWN）；STARTUP2 能投票、不能确认写入；两者都不算候选人和副本
 run('mt.rsconf sim RECOVERING STARTUP2', function () {
-  print(rsHas(rsSim({ _members: rsPSS, _status: rsSt(rsPSS, [null, 'RECOVERING']), failures: 1 }), ['现在：选举 1（Quorum 1、Electability 1）、majority 写入 0～1、数据副本 1',
+  print(rsHas(rsSim({ _members: rsPSS, _status: rsSt(rsPSS, [null, 'RECOVERING']), failures: 1 }), ['现在：选举还能挂 1 个（按票数 1、按候选人 1），majority 写入还能挂 0～1 个，数据副本还能挂 1 个',
     '| d0:27017 不可用 | OK（2，要 2） | d2:27017', 'UNKNOWN（d1:27017 的能力不明）', '| d1:27017 不可用 | OK（2，要 2） | d0:27017、d2:27017 | OK ']));
-  print(rsHas(rsSim({ _members: rsPSS, _status: rsSt(rsPSS, [null, null, 'STARTUP2']) }), ['现在：选举 1（Quorum 1、Electability 1）、majority 写入 0、数据副本 1']));
+  print(rsHas(rsSim({ _members: rsPSS, _status: rsSt(rsPSS, [null, null, 'STARTUP2']) }), ['现在：选举还能挂 1 个（按票数 1、按候选人 1），majority 写入还能挂 0 个，数据副本还能挂 1 个']));
 }, ['ok\nok']);
 // 5.0 起新加的成员初始同步完成前不投票：rs.status() 的投票成员数少几个、STARTUP2 的投票成员正好几个时按新加算；
 // 已有成员重新同步时数目对得上，照样投票；对不上就分不出来，写 UNKNOWN
 run('mt.rsconf sim newlyAdded', function () {
   var ms = [rsD(0), rsD(1), rsD(2), rsD(3, { priority: 0 })], st2 = [null, null, null, 'STARTUP2'];
   print(rsHas(rsSim({ _members: ms, _status: rsSt(ms, st2, { votingMembersCount: 3, majorityVoteCount: 2, writeMajorityCount: 2 }) }), ['注意：d3:27017 是新加的成员，初始同步完成前不投票',
-    '现在：选举 1（Quorum 1、Electability 2）、majority 写入 1、数据副本 2']));
+    '现在：选举还能挂 1 个（按票数 1、按候选人 2），majority 写入还能挂 1 个，数据副本还能挂 2 个']));
   var re = rsSim({ _members: ms, _status: rsSt(ms, st2, { votingMembersCount: 4, majorityVoteCount: 3, writeMajorityCount: 3 }) });
-  print(!/新加的成员/.test(re) && re.indexOf('现在：选举 1（Quorum 1、Electability 2）、majority 写入 0、数据副本 2') >= 0 ? 'resync votes' : re);
+  print(!/新加的成员/.test(re) && re.indexOf('现在：选举还能挂 1 个（按票数 1、按候选人 2），majority 写入还能挂 0 个，数据副本还能挂 2 个') >= 0 ? 'resync votes' : re);
   var m5 = [rsD(0), rsD(1), rsD(2), rsD(3, { priority: 0 }), rsD(4, { priority: 0 })];
   print(rsHas(rsSim({ _members: m5, _status: rsSt(m5, [null, null, null, 'STARTUP2', 'STARTUP2'], { votingMembersCount: 4, majorityVoteCount: 3, writeMajorityCount: 3 }) }),
-    ['注意：rs.status() 的投票成员数是 4，配置里是 5，分不出是哪个新加的成员还没同步完', '现在：选举 UNKNOWN、majority 写入 UNKNOWN、数据副本 2']));
+    ['注意：rs.status() 的投票成员数是 4，配置里是 5，分不出是哪个新加的成员还没同步完', '现在：选举 UNKNOWN，majority 写入 UNKNOWN，数据副本还能挂 2 个']));
 }, ['ok', 'resync votes', 'ok']);
+// 地址很长（IPv6）时只写个数；现在和配置一样时写“同配置”，不重复一遍
+run('mt.rsconf sim long hosts', function () {
+  var v6 = function (i) { return rsD(i, { host: '[fdbd:dccd:cde2:2002:8b5b:628a:24c8:080' + i + ']:6001', priority: 2 }); };
+  var out = rsSim({ _members: [v6(0), v6(1), v6(2)], failures: 1, maxCol: 200, width: 400 });
+  print(rsHas(out, ['electable: 配置：3；现在：同配置', 'tolerance: 配置：选举还能挂 1 个（按票数 1、按候选人 2），majority 写入还能挂 1 个，数据副本还能挂 2 个；现在：同配置', '| 3 个 ']));
+}, ['ok']);
 run('mt.rsconf sim unavailable', function () {
   print(rsHas(rsSim({ _members: rsPSS, unavailable: [1, 2] }), ['── 这些成员不可用（unavailable） ──',
     '| d1:27017、d2:27017 不可用 | UNAVAILABLE（1，要 2） | d0:27017                     | UNAVAILABLE（没有主节点） | 1      | — / — / 0 |']));
