@@ -24,6 +24,8 @@ var calls = [
   ['mt.locks()', function () { mt.locks(); }],
   ['mt.locks({all: true})', function () { mt.locks({ all: true }); }],
   ['mt.txns()', function () { mt.txns(); }],
+  ['mt.waits()', function () { mt.waits(); }],
+  ['mt.waits({all: true, interval: 0})', function () { mt.waits({ all: true, interval: 0 }); }],
   ['mt.conflicts()', function () { mt.conflicts({ interval: 1 }); }],
   ['mt.conflicts({quick: true})', function () { mt.conflicts({ quick: true }); }],
   ['mt.conflicts({source: log})', function () { mt.conflicts('mtaudit', { source: 'log', interval: 0 }); }],

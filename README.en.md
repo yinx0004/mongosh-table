@@ -344,28 +344,29 @@ mt.config({tz: '+08:00', limit: 100})        // change them for this session
 ```
 > mt.cmds()
 ── Server activity ──
-+------------------------------+------------------------------------------+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+
-| command                      | mysql                                    | description                                                                                                                                                                                                                                           |
-+------------------------------+------------------------------------------+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+
-| mt.check({quick, issues})    | mysqltuner / pt-summary                  | Health check: replication, oplog, cache, connections, long operations and transactions, TTL, redundant / unused indexes and more, each with OK / WARN / CRIT / UNKNOWN and advice; quick skips per-collection checks, issues shows only problems      |
-| mt.status({interval})        | SHOW GLOBAL STATUS                       | Version, role, ops/s, connections, cache and other key metrics                                                                                                                                                                                        |
-| mt.engine({interval})        | SHOW ENGINE INNODB STATUS                | Storage engine (WiredTiger): cache usage, dirty data, eviction, checkpoints, read/write tickets, journal and disk I/O; interval = seconds to sample, 0 = totals since startup                                                                         |
-| mt.host({all})               | SHOW VARIABLES LIKE 'version%'           | Machine and process: CPU, memory, OS, open files limit, mongod version and build, storage engine, startup options; all lists every startup option                                                                                                     |
-| mt.mem()                     | sys.memory_global_by_current_bytes       | Where memory goes: resident memory split into the WiredTiger cache, other allocations, free memory tcmalloc keeps and memory outside tcmalloc; notes memory running out, an oversized cache, much dirty data and free memory not returned to the OS   |
-| mt.vars('pattern')           | SHOW VARIABLES                           | Runtime parameters (getParameter): name, current value, whether it can be changed at runtime (4.2+); filter with text, a wildcard or a regex, e.g. mt.vars('ttl')                                                                                     |
-| mt.ps({secs, ns, all, sort}) | SHOW PROCESSLIST                         | Running operations; secs = minimum seconds, ns = db or collection, all = include idle, sort: 'desc' longest running first (default) / 'asc' / 'opid'                                                                                                  |
-| mt.cursors({secs, ns})       | SHOW PROCESSLIST WHERE Command = 'Sleep' | Open cursors: totals, noTimeout, timed out; each idle cursor with its collection, idle time, documents returned and the query that opened it (4.2+); options secs, ns                                                                                 |
-| mt.conns()                   | PROCESSLIST GROUP BY host                | Connections per client IP                                                                                                                                                                                                                             |
-| mt.pool({all})               | ProxySQL stats_mysql_connection_pool     | Outgoing connection pools (mongos to shards, between members) per target host; all = per pool too                                                                                                                                                     |
-| mt.users('db')               | SELECT * FROM mysql.user                 | Users and custom roles: each user's database, roles and login mechanisms, each custom role's privileges and how many users have it directly; notes authentication being off, overly powerful users, SHA-1 only and users without roles; optional 'db' |
-| mt.locks({all})              | sys.innodb_lock_waits                    | Who is waiting for a lock and who holds it; all = every lock that is held                                                                                                                                                                             |
-| mt.conflicts('ns', {quick})  | SHOW STATUS LIKE 'Innodb_row_lock%'      | Write conflicts: per second for the server, running operations that hit them, recent ones grouped by collection, operation and query shape; quick = the first two only                                                                                |
-| mt.hot('ns', {history})      | performance_schema.data_lock_waits       | Hot spots: writes per second per collection, write operations changing the same document or using the same query shape right now; history also reads the oplog for the documents written most recently                                                |
-| mt.txns({secs, sort})        | INFORMATION_SCHEMA.INNODB_TRX            | Open transactions: how long open, how long idle, when they get aborted; secs = minimum seconds, sort: 'desc' / 'asc'                                                                                                                                  |
-| mt.top({interval, ns})       | sys.schema_table_statistics              | Read/write time per collection, busiest first; interval = seconds to sample, 0 = totals since startup; ns = db or collection                                                                                                                          |
-| mt.latency('db', {interval}) | sys.statement_analysis                   | Average latency (ms) of reads / writes / commands, server-wide and per collection; interval = seconds to sample, 0 = since startup; quick = server-wide only; all user databases by default                                                           |
-| mt.builds()                  | ALTER TABLE progress                     | Index builds in progress: collection, index, phase, progress and how long they have run                                                                                                                                                               |
-+------------------------------+------------------------------------------+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+
++------------------------------+--------------------------------------------------------------+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+
+| command                      | mysql                                                        | description                                                                                                                                                                                                                                             |
++------------------------------+--------------------------------------------------------------+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+
+| mt.check({quick, issues})    | mysqltuner / pt-summary                                      | Health check: replication, oplog, cache, connections, long operations and transactions, TTL, redundant / unused indexes and more, each with OK / WARN / CRIT / UNKNOWN and advice; quick skips per-collection checks, issues shows only problems        |
+| mt.status({interval})        | SHOW GLOBAL STATUS                                           | Version, role, ops/s, connections, cache and other key metrics                                                                                                                                                                                          |
+| mt.engine({interval})        | SHOW ENGINE INNODB STATUS                                    | Storage engine (WiredTiger): cache usage, dirty data, eviction, checkpoints, read/write tickets, journal and disk I/O; interval = seconds to sample, 0 = totals since startup                                                                           |
+| mt.host({all})               | SHOW VARIABLES LIKE 'version%'                               | Machine and process: CPU, memory, OS, open files limit, mongod version and build, storage engine, startup options; all lists every startup option                                                                                                       |
+| mt.mem()                     | sys.memory_global_by_current_bytes                           | Where memory goes: resident memory split into the WiredTiger cache, other allocations, free memory tcmalloc keeps and memory outside tcmalloc; notes memory running out, an oversized cache, much dirty data and free memory not returned to the OS     |
+| mt.vars('pattern')           | SHOW VARIABLES                                               | Runtime parameters (getParameter): name, current value, whether it can be changed at runtime (4.2+); filter with text, a wildcard or a regex, e.g. mt.vars('ttl')                                                                                       |
+| mt.ps({secs, ns, all, sort}) | SHOW PROCESSLIST                                             | Running operations; secs = minimum seconds, ns = db or collection, all = include idle, sort: 'desc' longest running first (default) / 'asc' / 'opid'                                                                                                    |
+| mt.cursors({secs, ns})       | SHOW PROCESSLIST WHERE Command = 'Sleep'                     | Open cursors: totals, noTimeout, timed out; each idle cursor with its collection, idle time, documents returned and the query that opened it (4.2+); options secs, ns                                                                                   |
+| mt.conns()                   | PROCESSLIST GROUP BY host                                    | Connections per client IP                                                                                                                                                                                                                               |
+| mt.pool({all})               | ProxySQL stats_mysql_connection_pool                         | Outgoing connection pools (mongos to shards, between members) per target host; all = per pool too                                                                                                                                                       |
+| mt.users('db')               | SELECT * FROM mysql.user                                     | Users and custom roles: each user's database, roles and login mechanisms, each custom role's privileges and how many users have it directly; notes authentication being off, overly powerful users, SHA-1 only and users without roles; optional 'db'   |
+| mt.locks({all})              | sys.innodb_lock_waits                                        | Who is waiting for a lock and who holds it; all = every lock that is held                                                                                                                                                                               |
+| mt.waits({interval, all})    | performance_schema.events_waits_summary_global_by_event_name | Every kind of wait in one table: locks, read / write tickets, flow control, write conflicts, application threads evicting / waiting for cache / reading and writing disk, WiredTiger internal locks; rows are measured differently and are not added up |
+| mt.conflicts('ns', {quick})  | SHOW STATUS LIKE 'Innodb_row_lock%'                          | Write conflicts: per second for the server, running operations that hit them, recent ones grouped by collection, operation and query shape; quick = the first two only                                                                                  |
+| mt.hot('ns', {history})      | performance_schema.data_lock_waits                           | Hot spots: writes per second per collection, write operations changing the same document or using the same query shape right now; history also reads the oplog for the documents written most recently                                                  |
+| mt.txns({secs, sort})        | INFORMATION_SCHEMA.INNODB_TRX                                | Open transactions: how long open, how long idle, when they get aborted; secs = minimum seconds, sort: 'desc' / 'asc'                                                                                                                                    |
+| mt.top({interval, ns})       | sys.schema_table_statistics                                  | Read/write time per collection, busiest first; interval = seconds to sample, 0 = totals since startup; ns = db or collection                                                                                                                            |
+| mt.latency('db', {interval}) | sys.statement_analysis                                       | Average latency (ms) of reads / writes / commands, server-wide and per collection; interval = seconds to sample, 0 = since startup; quick = server-wide only; all user databases by default                                                             |
+| mt.builds()                  | ALTER TABLE progress                                         | Index builds in progress: collection, index, phase, progress and how long they have run                                                                                                                                                                 |
++------------------------------+--------------------------------------------------------------+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+
 
 ── Slow queries and plans ──
 +----------------------------------+------------------------------------------+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+
@@ -1738,6 +1739,69 @@ This is what it looks like after `db.fsyncLock()`: `fsyncLockWorker` holds the g
 - By default only holders that conflict with a waiter are listed: `IS` and `S` do not conflict, so running reads do not show up above. Use `{all: true}` to see everything.
 - WiredTiger has document-level concurrency: conflicts between ordinary reads and writes are retried (WriteConflict), not lock waits, so they do not appear here. Lock waits usually come from operations that need an exclusive lock, such as `fsyncLock`, the start and end of an index build, `collMod`, `renameCollection` and `drop`.
 - On 4.2 the global lock is not in `lockInfo`; then the waits come from `waitingForLock` in `currentOp`: a waiter is queued for the last entry in its `locks`, and the holders are operations with a conflicting mode on that lock.
+
+### mt.waits(): every kind of wait
+
+A first look at what everything is waiting on when something is wrong: locks, read / write tickets, flow control, write conflicts, the cache, application threads reading and writing disk, and WiredTiger internal locks, in one table. Like MySQL's `performance_schema.events_waits_summary_global_by_event_name`. It runs `db.serverStatus()` twice (1 s apart by default) and `$currentOp` once.
+
+```js
+mt.waits()                 // the waits in this one second
+mt.waits({interval: 5})    // sample 5 s apart
+mt.waits({interval: 0})    // read once: totals since startup
+mt.waits({all: true})      // also list rows with no waits
+```
+
+| Field | Meaning |
+|---|---|
+| `activeOps` / `waitingForLock` / `waitingForFlowControl` (header) | right now: operations running on client connections; those waiting for a lock or for flow control (internal threads included) |
+| `lockQueue` / `cacheUsed` / `cacheDirty` (header) | readers and writers queued on the global lock now; how full the cache is and how much of it is dirty |
+| `kind` / `item` | `lock` (the lock resource), `ticket` (`read` / `write`), `flowControl`, `writeConflict`, `cache` (`appEvict` = application threads helping evict, `waitForCache`, `timedOutForCache`), `disk` (`appRead` / `appWrite` = application threads reading and writing disk themselves), `wtLock` (WiredTiger internal locks) |
+| `waits/s` | waits that started (for write conflicts, retries); one still waiting is not counted again |
+| `waitMs/s` | time all threads spent waiting ÷ seconds: 1000 is about one thread waiting the whole time |
+| `avgMs` | average time per wait |
+| `now` | right now: tickets in use / total (from 7.0 also how many are queued), and the rate limit while flow control throttles |
+
+This 7.0 server has a 0.25 GB cache and 5 fixed read and write tickets; 12 programs are writing in batches and 6 are reading ranges:
+
+```
+> mt.waits()
+-- db.serverStatus(): locks, wiredTiger, queues, flowControl, metrics.operation; db.getSiblingDB('admin').aggregate([{$currentOp: {allUsers: true}}, {$match: {active: true}}]); sampled twice 1 s apart, /s values are per second
+            activeOps: 22
+       waitingForLock: 0
+waitingForFlowControl: 0
+            lockQueue: readers 0, writers 3
+            cacheUsed: 84.6%
+           cacheDirty: 10.8%
+
++---------------+----------------+---------+----------+-------+----------------+
+| kind          | item           | waits/s | waitMs/s | avgMs | now            |
++---------------+----------------+---------+----------+-------+----------------+
+| lock          | Global         |       0 |        0 |       |                |
+| lock          | Database       |       0 |        0 |       |                |
+| lock          | Collection     |       0 |        0 |       |                |
+| ticket        | read           |       0 |        0 |       | 0 / 5          |
+| ticket        | write          |   140.9 |    302.5 |   2.1 | 5 / 5, queue 3 |
+| flowControl   | acquire        |         |        0 |       |                |
+| writeConflict | writeConflicts |       0 |          |       |                |
+| cache         | appEvict       |   580.2 |     42.3 |  0.07 |                |
+| cache         | waitForCache   |         |    217.1 |       |                |
+| disk          | appRead        |  1291.9 |     34.7 |  0.03 |                |
+| disk          | appWrite       |     228 |      9.6 |  0.04 |                |
+| wtLock        | txn global     |         |      0.1 |       |                |
++---------------+----------------+---------+----------+-------+----------------+
+12 rows in set
+Note: waitMs/s is the time all threads spent waiting in this period ÷ seconds, so 1000 is about one thread waiting the whole time; waits/s counts waits that started (one still waiting is not counted again), and avgMs is the average per wait
+Note: each row is measured its own way and one operation can count in several rows (waiting for a lock and for a ticket at once), so they must not be added up, and they do not say which one is the cause
+Note: all write tickets are in use now, so new operations queue: see which operations hold them with mt.ps()
+Note: for details: locks mt.locks(), tickets and cache mt.engine(), flow control mt.flow(), write conflicts mt.conflicts(), running operations mt.ps()
+```
+
+No lock waits. Writes queued for a write ticket 141 times a second, 302 ms/s in all, 2.1 ms each on average, and at this moment all 5 write tickets are in use with 3 more queued. Application threads evict about 580 pages a second and spend 217 ms/s waiting for the cache. Disk reads are many but take 0.03 ms each (most likely still in the operating system's cache). Next, look at the cache and tickets with `mt.engine()` and at which writes these are with `mt.ps()`.
+
+- **Not added up, no cause named**: rows are measured differently and one operation can count in several rows (waiting for a lock and for a ticket at once), so there is no total and no row is named as the cause.
+- **Version differences**: counts and times for queueing on tickets exist from 7.0; before that only how many are in use now. From 8.0 tickets are in `queues.execution`, with the `normalPriority` and `exempt` groups added together. Flow control exists from 4.2, on replica sets only. From 4.4 a lock resource that never waited has no counters, and `Global` / `Database` / `Collection` then show 0.
+- A thread that keeps waiting counts toward `waitMs/s` every second but not again toward `waits/s`: measured with writes queued behind fsyncLock, the `Global` row showed `waits/s` 0 and `waitMs/s` about 1000 × the threads queued.
+- It reads only `serverStatus` and `$currentOp`, no collections; mongod only.
 
 ### mt.conflicts(): write conflicts
 
