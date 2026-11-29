@@ -672,6 +672,46 @@ run('mt.conns mongos injected', function () {
   c = cn({ _ops: [] });
   print(!/scope:|localOps/.test(c) ? 'ok mongod unchanged' : c);
 }, ['ok 4.0', 'ok 3.6', 'ok mongod unchanged']);
+// 枚举前的保护：enumLimit（{all: true} 绕过）、压力保护（{all: true} 不绕过，ignorePressure 绕过）；取结果只拿到一部分时写明
+run('mt.conns guards injected', function () {
+  var ops = [{ client: '10.0.0.5:5000', connectionId: 1, appName: 'order-api' }];
+  var cn = function (cur, o) { return capOut(function () { mt.conns(Object.assign({ table: true, showCmd: false, _ops: ops, _conns: { current: cur, available: 100000 - cur } }, o)); }); };
+  var listed = function (c) { return /\| 10\.0\.0\.5 +\| +1 \|/.test(c); };
+  print(listed(cn(9999)) && !listed(cn(10000)) && !listed(cn(12000)) && listed(cn(12000, { all: true })) ? 'ok threshold' : cn(10000));
+  print(/注意：当前连接数 12000 ≥ 10000（enumLimit），没有枚举连接，所以没有列出客户端分布/.test(cn(12000)) && /(^|\n) *current: 12000\n/.test(cn(12000)) ? 'ok skip note, header kept' : cn(12000));
+  print(!listed(cn(6000, { enumLimit: 5000 })) && /≥ 5000（enumLimit）/.test(cn(6000, { enumLimit: 5000 })) && listed(cn(6000, { enumLimit: 7000 })) ? 'ok enumLimit option' : cn(6000, { enumLimit: 5000 }));
+  mt.config({ enumLimit: 5000 });
+  try { print(!listed(cn(6000)) && listed(cn(6000, { enumLimit: 7000 })) ? 'ok enumLimit config' : cn(6000)); } finally { mt.config({ enumLimit: 10000 }); }
+  // mt.conns() 包了一层：友好的错误打印出来，不抛出；mt.config() 直接抛出
+  var badOut = function (v) { return capOut(function () { mt.conns({ enumLimit: v, _ops: ops, _conns: { current: 1, available: 9 } }); }); };
+  var bad = [0, -1, 1.5, '10'].filter(function (v) { var c2 = badOut(v); return !/mongotab: enumLimit 必须是正整数/.test(c2) || listed(c2); });
+  var badCfg = ''; try { mt.config({ enumLimit: 0 }); } catch (x) { badCfg = x.message; }
+  print(!bad.length && /enumLimit 必须是正整数（默认 10000），不是 0；要不受这个限制，用 \{all: true\}/.test(badCfg) && /不是 '10'/.test(badOut('10')) && /不是 1\.5/.test(badOut(1.5)) ? 'ok enumLimit invalid' : 'bad: ' + JSON.stringify(bad) + ' ' + badCfg + '\n' + badOut('10'));
+  // 压力保护：maxIncomingConnections 6000、current 5950，没到 enumLimit 但连接数用掉了 99.2%
+  var hi = { current: 5950, available: 50 }, pg = function (o) { return capOut(function () { mt.conns(Object.assign({ table: true, showCmd: false, _ops: ops, _conns: hi, _pressure: { connections: hi } }, o)); }); };
+  var c = pg();
+  print(!listed(c) && /\npressureGuard: conns 5950 \/ 6000 \(99\.2%\)（CRIT ≥ 95%）\n/.test(c) && /\n +executed: 只显示表头，不枚举连接\n/.test(c) && /(^|\n) *current: 5950\n/.test(c) ? 'ok pressure' : c);
+  print(!listed(pg({ all: true })) && listed(pg({ ignorePressure: true })) ? 'ok all does not skip pressure' : pg({ all: true }));
+  // 只拿到一部分
+  c = capOut(function () { mt.conns({ table: true, showCmd: false, _ops: ops, _conns: { current: 3, available: 97 }, _partial: { why: 'budget', ms: 5, n: 1 } }); });
+  print(listed(c) && /注意：取 \$currentOp 的结果用完了 budgetMs（5 ms），只统计了前 1 条记录；游标已经关掉/.test(c) ? 'ok partial budget' : c);
+  c = capOut(function () { mt.conns({ table: true, showCmd: false, _ops: ops, _conns: { current: 3, available: 97 }, _partial: { why: 'getMore', err: 'CursorNotFound', n: 1 } }); });
+  print(/注意：取 \$currentOp 的后续结果失败（CursorNotFound），只统计了前 1 条记录/.test(c) ? 'ok partial getMore' : c);
+}, ['ok threshold', 'ok skip note, header kept', 'ok enumLimit option', 'ok enumLimit config', 'ok enumLimit invalid', 'ok pressure', 'ok all does not skip pressure', 'ok partial budget', 'ok partial getMore']);
+// 真实的：压力保护用表头取到的 serverStatus；budgetMs 用完时关掉游标（一批一条，测试用的时钟每次加 10 ms）
+run('mt.conns guards', function () {
+  var c = capOut(function () { mt.conns({ thresholds: { conns: [0, 0] }, showCmd: false }); });
+  print(/\npressureGuard: conns \d+ \/ \d+ /.test(c) && /executed: 只显示表头，不枚举连接/.test(c) && !/\| client /.test(c) ? 'ok pressure' : c);
+  c = capOut(function () { mt.conns({ thresholds: { conns: [0, 0] }, ignorePressure: true, showCmd: false }); });
+  print(/\| client /.test(c) ? 'ok ignorePressure' : c);
+  var keep = new Mongo(db.getMongo().host || /^mongodb:\/\/([^/?]+)/.exec(db.getMongo().getURI())[1]);
+  keep.getDB('admin').runCommand({ ping: 1 });
+  var open0 = db.serverStatus().metrics.cursor.open.total, t = 0;
+  c = capOut(function () { mt.conns({ showCmd: false, _curBatch: 1, budgetMs: 5, _now: function () { t += 10; return t; } }); });
+  var open1 = db.serverStatus().metrics.cursor.open.total;
+  print(/注意：取 \$currentOp 的结果用完了 budgetMs（5 ms），只统计了前 1 条记录；游标已经关掉/.test(c) ? 'ok budget' : c);
+  print(String(open1) === String(open0) ? 'ok cursor closed' : 'open before ' + open0 + ', after ' + open1);
+}, ['ok pressure', 'ok ignorePressure', 'ok budget', 'ok cursor closed']);
 // 连接上限：current + available；来源、打开文件数、被拒的连接、override、建连接限速，都用注入的结果
 run('mt.conns limits injected', function () {
   var cn = function (o) { return capOut(function () { mt.conns(Object.assign({ showCmd: false, table: true, _ops: [] }, o)); }); };
@@ -1273,6 +1313,11 @@ run('timeout mt.colls', function () { timeoutAll(function () { mt.colls('mtcheck
 run('timeout mt.oplog', function () { timeoutAll(function () { mt.oplog(); }); }, ['mongotab: find local.oplog.rs 没在 10000 ms 内返回']);
 run('timeout mt.users', function () { timeoutAll(function () { mt.users(); }); }, [' 没在 10000 ms 内返回（maxTimeMS）']);
 run('timeout mt.ps', function () { timeoutAll(function () { mt.ps({ all: true, limit: 1, cols: 'opid' }); }); }, ['1 row in set']);
+// mt.conns() 的 $currentOp 超时：不退回 currentOp 命令（要枚举全部连接，代价差不多），表头照常、后面写原因
+run('timeout mt.conns', function () {
+  var out = capOut(function () { timeoutAll(function () { mt.conns({ showCmd: false }); }); });
+  print(/(^|\n) *current: \d+\n/.test(out) && /\$currentOp 没在 10000 ms 内返回（maxTimeMS）/.test(out) && !/\| client /.test(out) ? 'ok header and reason' : out);
+}, ['ok header and reason']);
 // mt.conflicts：一个开着的事务改了一条文档，事务外再改同一条（maxTimeMS 300）：一直冲突、重试，最后超时失败。
 // profiler（slowms 0）和慢日志里都有这一条，带 writeConflicts 和 MaxTimeMSExpired
 run('mt.conflicts quick', function () { mt.conflicts({ quick: true, interval: 0, showCmd: false }); }, ['conflicts: ', 'updated: ', '── 执行中、发生过写冲突的操作 ──']);
