@@ -318,7 +318,8 @@ SO20240101002,Bob,2.5,(无字段)
 | `showCmd` | `true` | DBA 命令先打印等价的原生命令 |
 | `maxTimeMS` | `10000` | 要读票据的命令（列库、列集合和索引、读 oplog、逐集合统计、抽样等）和 `$currentOp` 每次最多执行多久（毫秒），`0` 不限，见下一节“生产上的保护” |
 | `maxColls` | `1000` | 逐个集合查的命令（`mt.cache()`、`mt.unusedIdx()` 等）最多查几个集合，`0` 不限 |
-| `budgetMs` | `30000` | 逐个集合查的命令最多花多少毫秒，`0` 不限 |
+| `budgetMs` | `30000` | 逐个集合查的命令最多花多少毫秒，`0` 不限；`mt.conns()` 取 `$currentOp` 的结果也算在里面（软预算，只在两批结果之间检查） |
+| `enumLimit` | `10000` | `mt.conns()` 当前连接数到了这么多就不枚举连接，`{all: true}` 照样枚举；必须是正整数 |
 | `checkThresholds` | `null` | `mt.check()` 的阈值，如 `{lag: [30, 300]}`，按键合并，见 [mt.check()](#mtcheck一键体检) |
 
 DBA 命令另有自己的选项（`secs`、`ns`、`sort`、`interval`...），见下一节各命令。
@@ -332,7 +333,7 @@ mt.config({tz: '+08:00', limit: 100})        // 修改，只影响本会话
 
 ```
 > mt.config()
-{"limit":50,"maxCol":40,"tz":"UTC","nullText":"NULL","missingText":null,"color":null,"width":200,"depth":null,"showCmd":true,"maxTimeMS":10000,"maxColls":1000,"budgetMs":30000,"checkThresholds":null,"lang":"zh"}
+{"limit":50,"maxCol":40,"tz":"UTC","nullText":"NULL","missingText":null,"color":null,"width":200,"depth":null,"showCmd":true,"maxTimeMS":10000,"maxColls":1000,"budgetMs":30000,"enumLimit":10000,"checkThresholds":null,"lang":"zh"}
 ```
 
 - 设置只在当前 mongosh 会话里有效，退出就没了；重新 `load()` 也会回到默认值。
@@ -358,7 +359,7 @@ true
 | mt.vars('pattern', {group})  | L1              | SHOW VARIABLES                                               | 运行参数（getParameter）：名字、当前值、能不能在运行时改（4.2 起）；可传关键字、通配符或正则过滤，如 mt.vars('ttl')；{group: 'timeouts'} 是整理好的超时参数，带默认值和说明 |
 | mt.ps({secs, ns, all, sort}) | L2              | SHOW PROCESSLIST                                             | 正在执行的操作；secs 最短秒数，ns 库或集合，all 含空闲连接，sort: 'desc' 运行最久的在前（默认）/ 'asc' / 'opid'                                                             |
 | mt.cursors({secs, ns})       | L2              | SHOW PROCESSLIST WHERE Command = 'Sleep'                     | 打开着的游标：总数、noTimeout、超时回收的；每个空闲游标的集合、空闲多久、读了多少、原始查询（4.2 起）；可传 secs、ns                                                        |
-| mt.conns({groupBy})          | L2              | PROCESSLIST GROUP BY host / program_name                     | 连接来源：按客户端 IP（默认）、appName 或驱动汇总连接数、正在执行的、其中读 / 写 / 长操作各几个；groupBy: 'app' / 'driver'                                                  |
+| mt.conns({groupBy, all})     | L2 (all L3)     | PROCESSLIST GROUP BY host / program_name                     | 连接来源：按客户端 IP（默认）、appName 或驱动汇总连接数、正在执行的、其中读 / 写 / 长操作各几个；groupBy: 'app' / 'driver'                                                  |
 | mt.pool({all})               | L1              | ProxySQL stats_mysql_connection_pool                         | 连出去的连接池（mongos 到各分片、成员之间），按目标主机汇总；all 再按连接池列出                                                                                             |
 | mt.users('db')               | L2              | SELECT * FROM mysql.user                                     | 用户和自定义角色：每个用户的库、角色、登录方式，自定义角色的权限和被几个用户直接用到；提示没开认证、权限过大、只能用 SHA-1、没有角色的用户；可传 'db'                       |
 | mt.locks({all})              | L2              | sys.innodb_lock_waits                                        | 谁在等锁、锁被谁占着；all 显示所有被占用的锁                                                                                                                                |
@@ -477,6 +478,7 @@ mt.ps() — 正在执行的操作    MySQL: SHOW PROCESSLIST
   - 逐个集合查的命令（`mt.colls()`、`mt.frag()`、`mt.cache()`、`mt.ttl()`、`mt.unusedIdx()`、`mt.dupIdx()`、`mt.latency()`、`mt.check()`）默认最多查 1000 个集合、30 秒（`maxColls`、`budgetMs`；`mt.config()` 或这一次的选项可以改，`0` = 不限），没查全时表下注明“只查了前 N/M 个集合”。
   - 打开的文件和连接快到上限（`maxOpenFiles`）的 80% 时也会停，这一条不能关。多久看一次按离 80% 还剩多少定：一个集合最多打开 65 个文件（集合本身和最多 64 个索引），余量不到 65 个就停，所以 MongoTab 自己不会把它推过 80%（别的连接、别的操作同时打开文件时仍可能越过），余量大时很少看。拿不到上限或打开文件数时（不是 Linux、连的是 mongos），表下会写明这层保护不可用。原因是：`$collStats` 会让 WiredTiger 打开平时关着的集合和索引文件，实测 3000 个集合时，`mt.cache()` 让 mongod 打开的文件从 48 个涨到 9051 个，集合再多可能超过上限（Too many open files）。
   - 查运行中的操作（`mt.ps()`、`mt.conns()`、`mt.locks()`、`mt.txns()`、`mt.builds()` 等）用 `$currentOp` 聚合分批取：`currentOp` 命令的结果装在一个文档里，连接、会话很多时超过 16MB 就失败。`mt.ps()` 的过滤、排序和条数在服务端做，连接风暴时也只传回要显示的几十条（默认 20 条）。
+  - `mt.conns()` 要枚举所有连接（`$currentOp` 带空闲连接）。当前连接数到了 `enumLimit`（默认 10000），或者压力大时（和压力保护同样的五项、同样的 CRIT 阈值，默认路径也算），只显示表头、不枚举。`{all: true}` 只绕过连接数阈值，`{ignorePressure: true}` 只绕过压力保护。取结果超过 `budgetMs` 时停下并关掉游标。
   - `mt.desc()` 在视图和时序集合上不做会全表扫描的 `$sample`，见 [mt.desc()](#mtdesc集合的字段结构)。
 - **采样两次的命令**（`mt.status()`、`mt.engine()`、`mt.qstats()`、`mt.cmdstats()`、`mt.top()`、`mt.hot()`、`mt.latency()`、`mt.flow()`）：两次之间连到了别的节点（切主后 shell 重连到新的主节点），或者 mongod 重启过（`uptime` 比第一次的加上中间过的时间少），计数器不能相减，这时改用第二次取到的启动以来累计值，开头写明原因，不会算出负数或者离谱的速率。逐集合的计数变小了（集合删掉重建过）时，这些集合不列出，表下写明。老的 mongo shell 在 mongod 重启后不会自动重连，这时直接报网络错误。
 - **大小分逻辑和磁盘**：列名里带 `logical` 的是未压缩的数据量（BSON 大小），带 `disk` 的是磁盘上实际占的（WiredTiger 压缩后），带 `cached` 的是在内存缓存里占的（解压后）。同一份数据三者可以差好几倍。
@@ -2993,6 +2995,8 @@ mt.conns()                      // 按客户端 IP
 mt.conns({groupBy: 'app'})      // 按 appName，带上来自几个 IP、用的驱动
 mt.conns({groupBy: 'driver'})   // 按驱动名和版本：看还有谁在用老驱动
 mt.conns({longSecs: 60})        // 运行 60 秒以上才算长操作（默认 10）
+mt.conns({all: true})           // 当前连接数到了 enumLimit（默认 10000）也照样列出客户端分布
+mt.conns({enumLimit: 20000})    // 这一次的阈值；也可以 mt.config({enumLimit: 20000})
 ```
 
 - 上面几行来自 `db.serverStatus().connections`：`current` 当前连接数，`available` 还能建多少，`totalCreated` 启动以来一共建过多少。
@@ -3010,6 +3014,7 @@ mt.conns({longSecs: 60})        // 运行 60 秒以上才算长操作（默认 1
   - `active`：其中正在执行操作的，不算 `$currentOp` 自己和驱动心跳的长轮询 `hello`。
   - `reads` / `writes` / `long`：正在执行的里读、写、已经运行 `longSecs` 秒以上的各几个。`op` 是 query / getmore 算读，insert / update / remove 算写；command 按命令分类（同 `mt.cmdstats()`），aggregate 最后一个阶段是 `$out` / `$merge` 的算写。分不出读写的（建索引、监控命令等）两边都不算。
   - `apps` / `clients` / `drivers`：这些连接的 appName；按 app 分组时是来自几个 IP、用了哪些驱动。
+- **枚举前的保护**：当前连接数到了 `enumLimit`（默认 10000），或者压力大时（缓存、脏数据、票据、锁队列、连接数有一项是 CRIT；连接数用掉 95% 就是），只显示表头和原因，不执行 `$currentOp`。`{all: true}` 只绕过连接数阈值；压力保护要用 `{ignorePressure: true}` 绕过。`$currentOp` 超时、没有权限时也只显示表头和原因。取结果超过 `budgetMs` 时停下、关掉游标，表下写明只统计了多少条。
 - **在 mongos 上**：看的是连到这个 mongos 的入站连接，用的是 `$currentOp` 加 `localOps: true`（4.0 起），表头第一行 `scope` 写明。不加 `localOps` 时，看到的是各分片上的连接，来源是 mongos 自己和配置服务器，业务客户端一个都看不到（4.0、7.0 实测）。3.6 的 mongos 不支持 `localOps`，只显示表头和说明，不拿分片上的连接代替。
 - 驱动来自连接时驱动自己报的 `clientMetadata`，3.6～8.0 的空闲连接上都有。包了一层的驱动用 `|` 连起来，比如 mongosh 是 `nodejs|mongosh 7.5.0|2.14.2`。
 

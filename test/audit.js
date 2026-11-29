@@ -67,6 +67,9 @@ var calls = [
   ['mt.vars()', function () { mt.vars(); }],
   ["mt.vars('ttl')", function () { mt.vars('ttl'); }],
   ["mt.vars({group: 'timeouts'})", function () { mt.vars({ group: 'timeouts' }); }],
+  ['mt.conns({all: true})', function () { mt.conns({ all: true }); }],
+  // budgetMs 用完：getMore 一次以后停下，发 killCursors 关掉游标
+  ['mt.conns budget', function () { var t = 0; mt.conns({ _curBatch: 1, budgetMs: 5, _now: function () { t += 10; return t; } }); }],
   ['mt.log()', function () { mt.log(); }],
   ['mt.log({startup: true})', function () { mt.log({ startup: true }); }],
   ['mt.profile()', function () { mt.profile(); }],
