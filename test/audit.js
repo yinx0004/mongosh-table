@@ -66,6 +66,7 @@ var calls = [
   ['mt.cache()', function () { mt.cache(); }],
   ['mt.vars()', function () { mt.vars(); }],
   ["mt.vars('ttl')", function () { mt.vars('ttl'); }],
+  ["mt.vars({group: 'timeouts'})", function () { mt.vars({ group: 'timeouts' }); }],
   ['mt.log()', function () { mt.log(); }],
   ['mt.log({startup: true})', function () { mt.log({ startup: true }); }],
   ['mt.profile()', function () { mt.profile(); }],
