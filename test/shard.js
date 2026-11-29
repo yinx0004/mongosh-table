@@ -47,6 +47,29 @@ run('mt.vars timeouts on mongos', function () {
   print(/\| 分片 +\| ShardingTaskExecutorPoolHostTimeoutMS +\| 300000 \(5m 0s\) +\| 300000 +\|/.test(out) && /\| 分片 +\| ShardingTaskExecutorPoolRefreshTimeoutMS +\| 20000 \(20s\) +\|/.test(out) &&
     !/\| 选举 /.test(out) && !/\| shutdownTimeoutMillisForSignaledShutdown /.test(out) && (v[0] < 6 || /\| 关机 +\| mongosShutdownTimeoutMillisForSignaledShutdown +\|/.test(out)) ? 'ok mongos' : out);
 }, ['ok mongos']);
+// mt.conns：mongos 上看的是连到这个 mongos 的客户端（$currentOp 加 localOps，4.0 起），不是分片上的连接（来源是 mongos 自己和配置服务器）。
+// 测试用的 shell 在单独的客户端容器里，连到 mongos 的连接都来自这个容器：表里的每一行都应该是它的地址。3.6 的 mongos 不支持 localOps，只有表头和说明
+var CONN_EXPECT = vmaj < 4 ? ['ok 3.6'] : ['ok apps', 'ok only this client', 'ok localOps', 'ok scope'];
+run('mt.conns on mongos', function () {
+  if (vmaj < 4) {
+    var o36 = capOut(function () { mt.conns(); });
+    print(/注意：3\.6 的 mongos 不支持 \$currentOp 的 localOps/.test(o36) && /(^|\n) *scope: 这个 mongos 的入站连接/.test(o36) && !/\| client /.test(o36) && !/\$currentOp/.test(o36.split('\n')[0]) ? 'ok 3.6' : o36);
+    return;
+  }
+  var g = db.getMongo(), hp = g.host || /^mongodb:\/\/([^/?]+)/.exec(g.getURI())[1];
+  var open = function (app) { var c = new Mongo('mongodb://' + hp + '/?appName=' + app); c.getDB('admin').runCommand({ ping: 1 }); return c; };
+  var keep = [open('order-api'), open('report')];   // 留着不关：空闲连接
+  var me = String(db.adminCommand({ whatsmyuri: 1 }).you).replace(/:\d+$/, '').replace(/^\[|\]$/g, '');
+  var oa = capOut(function () { mt.conns({ groupBy: 'app', showCmd: false }); });
+  var oc = capOut(function () { mt.conns(); });
+  var hosts = [], re = /\n\| ([^ |]+) +\| +\d+ \|/g, mm;
+  while ((mm = re.exec(oc))) if (mm[1] !== 'client') hosts.push(mm[1]);
+  print(/\n\| order-api +\| +\d+ \|/.test(oa) && /\n\| report +\| +\d+ \|/.test(oa) ? 'ok apps' : oa);
+  print(hosts.length > 0 && hosts.every(function (h) { return h === me; }) ? 'ok only this client' : 'me=' + me + '\n' + oc);
+  print(/\$currentOp: \{allUsers: true, idleConnections: true, localOps: true\}/.test(oc) ? 'ok localOps' : oc);
+  print(/(^|\n) *scope: 这个 mongos 的入站连接（\$currentOp 加 localOps）\n/.test(oc) ? 'ok scope' : oc);
+  keep.length = 0;
+}, CONN_EXPECT);
 run('mt.shards one db', function () {
   var out = capOut(function () { mt.shards('crm', { showCmd: false }); });
   print(/没有分片的集合/.test(out) && !/shop\.orders/.test(out) ? 'crm has none' : out);

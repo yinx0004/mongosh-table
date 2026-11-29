@@ -3010,6 +3010,7 @@ mt.conns({longSecs: 60})        // 运行 60 秒以上才算长操作（默认 1
   - `active`：其中正在执行操作的，不算 `$currentOp` 自己和驱动心跳的长轮询 `hello`。
   - `reads` / `writes` / `long`：正在执行的里读、写、已经运行 `longSecs` 秒以上的各几个。`op` 是 query / getmore 算读，insert / update / remove 算写；command 按命令分类（同 `mt.cmdstats()`），aggregate 最后一个阶段是 `$out` / `$merge` 的算写。分不出读写的（建索引、监控命令等）两边都不算。
   - `apps` / `clients` / `drivers`：这些连接的 appName；按 app 分组时是来自几个 IP、用了哪些驱动。
+- **在 mongos 上**：看的是连到这个 mongos 的入站连接，用的是 `$currentOp` 加 `localOps: true`（4.0 起），表头第一行 `scope` 写明。不加 `localOps` 时，看到的是各分片上的连接，来源是 mongos 自己和配置服务器，业务客户端一个都看不到（4.0、7.0 实测）。3.6 的 mongos 不支持 `localOps`，只显示表头和说明，不拿分片上的连接代替。
 - 驱动来自连接时驱动自己报的 `clientMetadata`，3.6～8.0 的空闲连接上都有。包了一层的驱动用 `|` 连起来，比如 mongosh 是 `nodejs|mongosh 7.5.0|2.14.2`。
 
 下面这台 7.0 上，`order-api` 从 3 台机器连进来、都空闲着；`report` 在跑一个慢查询，`batch-job` 有一个已经跑了 10 秒以上的批量更新。`batch-job` 和 `ops-admin` 用的是 4.4 的老 mongo shell：

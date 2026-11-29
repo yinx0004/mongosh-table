@@ -662,6 +662,16 @@ run('mt.conns injected', function () {
   var l = cn({ groupBy: 'app', longSecs: 1 });
   print(/\| api +\| +4 \| +3 \| +1 \| +2 \| +2 \|/.test(l) && /long 是已经运行 1 秒以上的（longSecs）/.test(l) ? 'ok longSecs' : l);
 }, ['ok head', 'ok client', 'ok app', 'ok driver', 'ok longSecs']);
+// mongos：4.0 起用 localOps，表头有 scope；3.6 不执行 $currentOp，只有表头和说明（_mongos 注入 mongos 的版本）
+run('mt.conns mongos injected', function () {
+  var cn = function (o) { return capOut(function () { mt.conns(Object.assign({ table: true, _conns: { current: 3, available: 97 } }, o)); }); };
+  var c = cn({ _mongos: '4.0.28', _ops: [{ client: '10.0.0.5:5000', connectionId: 1, appName: 'order-api' }] });
+  print(/^-- db\.serverStatus\(\)\.connections; .*\$currentOp: \{allUsers: true, idleConnections: true, localOps: true\}/.test(c) && /\n *scope: 这个 mongos 的入站连接（\$currentOp 加 localOps）\n/.test(c) && /\| 10\.0\.0\.5 +\| +1 \|/.test(c) ? 'ok 4.0' : c);
+  c = cn({ _mongos: '3.6.23', _ops: [{ client: '10.0.0.5:5000', connectionId: 1 }] });
+  print(!/\$currentOp/.test(c.split('\n')[0]) && /注意：3\.6 的 mongos 不支持 \$currentOp 的 localOps/.test(c) && !/\| client /.test(c) && /\n *scope: /.test(c) ? 'ok 3.6' : c);
+  c = cn({ _ops: [] });
+  print(!/scope:|localOps/.test(c) ? 'ok mongod unchanged' : c);
+}, ['ok 4.0', 'ok 3.6', 'ok mongod unchanged']);
 // 连接上限：current + available；来源、打开文件数、被拒的连接、override、建连接限速，都用注入的结果
 run('mt.conns limits injected', function () {
   var cn = function (o) { return capOut(function () { mt.conns(Object.assign({ showCmd: false, table: true, _ops: [] }, o)); }); };
