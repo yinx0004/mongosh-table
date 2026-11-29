@@ -370,20 +370,21 @@ mt.config({tz: '+08:00', limit: 100})        // 修改，只影响本会话
 +------------------------------+------------------------------------------+----------------------------------------------------------------------------------------------------------------------------------------------------------------------+
 
 ── 慢查询和执行计划 ──
-+----------------------------+------------------------------------+------------------------------------------------------------------------------------------------------------------------------------------------------+
-| command                    | mysql                              | description                                                                                                                                          |
-+----------------------------+------------------------------------+------------------------------------------------------------------------------------------------------------------------------------------------------+
-| mt.slow({ms, ns, sort})    | mysql.slow_log                     | 慢查询（system.profile）；默认当前库，可传 'db'；ms 最短毫秒数，ns 集合，sort: 'desc' 新的在前（默认）/ 'asc' / 'ms' 最慢的在前                      |
-| mt.profile('db')           | SHOW VARIABLES LIKE 'slow_query%'  | profiler 设置：每个库的级别、过滤条件，system.profile 存了多少、最早一条是什么时候；slowms、sampleRate 是整个实例共用的；默认所有库，可传 'db'       |
-| mt.qstats({interval})      | SHOW STATUS LIKE 'Handler%'        | 查询效率：扫描的键和文档、返回的文档、每返回 1 条扫了几条、全表扫描、内存排序、写冲突、计划缓存命中；interval 采样秒数，0 = 启动以来累计             |
-| mt.cmdstats({groupBy})     | SHOW STATUS LIKE 'Com_%'           | 各种命令每秒执行多少次、失败多少、占多少；groupBy: 'category' 按类别汇总                                                                             |
-| mt.bigops('ns', {history}) | sys.statement_analysis (rows_sent) | 搬运大量数据的读写：profiler / 慢日志里返回或读盘多的读，按写法汇总；history 再看 oplog 里大的写入（4.4 起）                                         |
-| mt.log({n, grep, sev})     | performance_schema.error_log       | 最近的日志（getLog）；n 行数，grep 关键字或正则，sev: 'W' 只看警告及以上，startup 启动警告                                                           |
-| mt.explain(cursor)         | EXPLAIN [ANALYZE]                  | 执行计划排成表：每个阶段的索引、扫描和返回行数、耗时，标出全表扫描、内存排序；默认只看计划、不执行，analyze: true 执行一遍看扫描数和耗时             |
-| mt.explainLog(n | line)    | EXPLAIN on a slow log query        | 对慢日志里的查询做 explain：先列出日志里记下的实际执行情况，再看现在的计划，计划变了会提示；n 是 mt.slow() / mt.log() 的行号，也可以传整行日志、命令 |
-| mt.logQuery(n | line)      | slow log → SQL                     | 把慢日志里的查询转成可以直接运行的 mongosh 语句（不执行），类型照原样保留                                                                            |
-| mt.planCache('coll')       | performance_schema digests         | 集合的计划缓存：每种查询形状缓存了哪个计划、是否生效、works；hash 按 queryHash / planCacheKey 过滤                                                   |
-+----------------------------+------------------------------------+------------------------------------------------------------------------------------------------------------------------------------------------------+
++----------------------------------+------------------------------------------+----------------------------------------------------------------------------------------------------------------------------------------------------------+
+| command                          | mysql                                    | description                                                                                                                                              |
++----------------------------------+------------------------------------------+----------------------------------------------------------------------------------------------------------------------------------------------------------+
+| mt.slow({ms, ns, sort})          | mysql.slow_log                           | 慢查询（system.profile）；默认当前库，可传 'db'；ms 最短毫秒数，ns 集合，sort: 'desc' 新的在前（默认）/ 'asc' / 'ms' 最慢的在前                          |
+| mt.profile('db')                 | SHOW VARIABLES LIKE 'slow_query%'        | profiler 设置：每个库的级别、过滤条件，system.profile 存了多少、最早一条是什么时候；slowms、sampleRate 是整个实例共用的；默认所有库，可传 'db'           |
+| mt.digest('ns', {minutes, sort}) | pt-query-digest / sys.statement_analysis | 慢操作汇总：profiler / 慢日志里最近的记录按集合、操作和写法汇总次数、耗时（合计、平均、p95）、扫描和返回；sort: 'totalMs'（默认）/ 'count' / 'avgMs' ... |
+| mt.qstats({interval})            | SHOW STATUS LIKE 'Handler%'              | 查询效率：扫描的键和文档、返回的文档、每返回 1 条扫了几条、全表扫描、内存排序、写冲突、计划缓存命中；interval 采样秒数，0 = 启动以来累计                 |
+| mt.cmdstats({groupBy})           | SHOW STATUS LIKE 'Com_%'                 | 各种命令每秒执行多少次、失败多少、占多少；groupBy: 'category' 按类别汇总                                                                                 |
+| mt.bigops('ns', {history})       | sys.statement_analysis (rows_sent)       | 搬运大量数据的读写：profiler / 慢日志里返回或读盘多的读，按写法汇总；history 再看 oplog 里大的写入（4.4 起）                                             |
+| mt.log({n, grep, sev})           | performance_schema.error_log             | 最近的日志（getLog）；n 行数，grep 关键字或正则，sev: 'W' 只看警告及以上，startup 启动警告                                                               |
+| mt.explain(cursor)               | EXPLAIN [ANALYZE]                        | 执行计划排成表：每个阶段的索引、扫描和返回行数、耗时，标出全表扫描、内存排序；默认只看计划、不执行，analyze: true 执行一遍看扫描数和耗时                 |
+| mt.explainLog(n | line)          | EXPLAIN on a slow log query              | 对慢日志里的查询做 explain：先列出日志里记下的实际执行情况，再看现在的计划，计划变了会提示；n 是 mt.slow() / mt.log() 的行号，也可以传整行日志、命令     |
+| mt.logQuery(n | line)            | slow log → SQL                           | 把慢日志里的查询转成可以直接运行的 mongosh 语句（不执行），类型照原样保留                                                                                |
+| mt.planCache('coll')             | performance_schema digests               | 集合的计划缓存：每种查询形状缓存了哪个计划、是否生效、works；hash 按 queryHash / planCacheKey 过滤                                                       |
++----------------------------------+------------------------------------------+----------------------------------------------------------------------------------------------------------------------------------------------------------+
 
 ── 存储和索引 ──
 +-----------------------------+----------------------------------+-----------------------------------------------------------------------------------------------------------------------------------------+
@@ -905,6 +906,106 @@ sampleRate: 1
 - 只能连 mongod；具体的慢查询用 `mt.slow()` 看。
 - 4.4 之前 `profile` 命令（哪怕只是看设置）要拿库锁：库上有占着写锁的操作（没提交的事务、不让出锁的长写入）时它会排队，后面这个库的新写入也跟着排队，实测 3.6～4.2 上插一条从 1 ms 变成 3～6 秒（别的库不受影响）。所以 4.4 之前先用 `$currentOp`（不用票据、不拿锁）看：这个库上有运行超过 1 秒、占着写锁的操作，或者有占着写锁的事务（4.0 / 4.2 里看不出事务占着哪个库，有就都不查），就不查这个库的 `level`，表下写明是哪些操作；没有才查，最多等 1 秒。4.4 起不拿锁，照常查。
 
+### mt.digest()：慢操作汇总
+
+把 profiler / 慢日志里最近的记录按集合、操作和写法汇总：哪种写法最耗时、跑了几次、平均和 p95 多久、每次扫多少、返回多少。相当于 MySQL 的 `pt-query-digest` 或 `sys.statement_analysis`。
+
+```js
+mt.digest()                               // 最近 60 分钟，合计耗时最多的在前
+mt.digest('shop.orders')                  // 只看某个库或集合
+mt.digest({sort: 'count', minutes: 10})   // 最近 10 分钟，次数最多的在前；还可以 'avgMs'、'p95Ms'、'maxMs'、'docsExamined'、'keysExamined'
+mt.digest({op: 'update'})                 // 只看一种操作
+mt.digest({source: 'log'})                // 只看慢日志（默认有 profiler 记录就用 profiler）
+```
+
+| 字段 | 说明 |
+|---|---|
+| `records` / `groups` / `totalMs`（表头） | 统计到几条记录、汇总成几组、合计耗时（毫秒） |
+| `ns` / `op` / `shape` | 集合、操作（`update`、`delete`、`find`、`aggregate`、`findAndModify` 等）、条件的形状（值换成 `?`） |
+| `sort` / `stages` | `find`、`findAndModify` 的 `sort`；`aggregate` 各阶段的名字。和 `shape` 一起算写法，不同的分开 |
+| `count` / `getMores` | 几次，其中几次是 `getMore`：`getMore` 算到开游标的那条命令的写法上 |
+| `share%` / `totalMs` / `avgMs` / `p95Ms` / `maxMs` | 占统计到的总耗时多少、合计、平均、95% 的不超过多少、最长，毫秒 |
+| `avgKeys` / `avgDocs` / `avgReturned` | 平均每次扫描的索引键、文档，返回几条 |
+| `docsPerReturned` | 扫描的文档 ÷ 返回的条数（只算读），大说明索引不合适 |
+| `writeConflicts` / `errors` | 写冲突合计；失败的错误名和次数 |
+| `plan` / `app` | 用的计划（`planSummary`，多个的按次数排）、客户端 |
+
+下面这个库的 `slowms` 是 20，几个程序一起跑了一分多钟：
+
+```
+> mt.digest('shop', {limit: 3})
+-- each db: system.profile.find().sort({$natural: -1}).limit(...)
+records: 602
+ groups: 5
+totalMs: 21628
+
+── 最近 60 分钟记下来的操作，按集合、操作和写法汇总 ──
+*************************** 1. row ***************************
+             ns: shop.orders
+             op: find
+          shape: {status: ?, customerId: {$gte: ?, $lt: ?}}
+          count: 384
+       getMores: 384
+         share%: 44
+        totalMs: 9524
+          avgMs: 24.8
+          p95Ms: 40
+          maxMs: 75
+        avgKeys: 29540.3
+        avgDocs: 29540.3
+    avgReturned: 12891.1
+docsPerReturned: 2.3
+           plan: IXSCAN { customerId: 1 }
+            app: order-api
+*************************** 2. row ***************************
+             ns: shop.orders
+             op: find
+          shape: {status: ?, amount: {$gt: ?}}
+           sort: {createdAt: -1}
+          count: 170
+         share%: 29.2
+        totalMs: 6322
+          avgMs: 37.2
+          p95Ms: 63
+          maxMs: 148
+        avgKeys: 37500
+        avgDocs: 37500
+    avgReturned: 50
+docsPerReturned: 750
+           plan: IXSCAN { status: 1 }
+            app: admin-ui
+*************************** 3. row ***************************
+             ns: shop.orders
+             op: aggregate
+          shape: {day: {$gte: ?}}
+         stages: $match, $group
+          count: 27
+         share%: 20.7
+        totalMs: 4474
+          avgMs: 165.7
+          p95Ms: 251
+          maxMs: 257
+        avgKeys: 98148.1
+        avgDocs: 98148.1
+    avgReturned: 4
+docsPerReturned: 24537
+           plan: IXSCAN { day: 1 }
+            app: report-job
+3 rows in set  (共 5 行，只显示前 3 行)
+注意：来源：profiler（shop (level 1, slowms 20)），倒着读了 602 条，其中 602 条在这段时间里，最早的是 2026-11-29 02:58:30.101
+注意：只统计 profiler / 慢日志记下来的操作：慢于 slowms（现在是 20 毫秒）的，还受 sampleRate、filter 影响。totalMs 不是整台的负载，快但次数很多的操作不在这里，用 mt.cmdstats()、mt.top() 看
+```
+
+- 第一行是 `order-api` 的范围查询，记下来的 384 条全是 `getMore`：查询本身不到 20 ms，没被记下来，取后面的结果加起来花了 9.5 秒，占 44%，每个 `getMore` 返回将近 13000 条。要看的是这个查询为什么要拿这么多数据。
+- 第二行是 `admin-ui`：用 `{status: 1}` 扫 37500 条才返回 50 条，再在内存里排序。建 `{status: 1, createdAt: -1}` 的索引，就能按顺序读、读够 50 条就停。
+- 第三行是报表的聚合，平均 166 ms、p95 251 ms，每次扫将近 10 万条，只返回 4 组。
+
+- **只读**：读 `system.profile`（按 `$natural` 倒着读，有上限）和 `getLog`，来源规则同 `mt.conflicts()`，一次只用一个，不重复计数；不打开 profiler，不改日志级别。
+- **只统计记下来的**：慢于 `slowms` 的操作，还受 `sampleRate`、`filter` 影响，表下写明现在的 `slowms`。`totalMs` 不是整台的负载，快但次数很多的操作看 `mt.cmdstats()`、`mt.top()`。`sampleRate` 小于 1 时 `count`、`totalMs` 跟着偏小，表下会提示。
+- **写法只看结构**：`{status: 'A'}` 和 `{status: 'B'}` 是一种。同一种写法用了不止一个计划时表下有提示（条件里的值不同走了不同的索引，或者计划缓存换过计划）。
+- **慢日志的限制**：`getLog` 只有最近的 1024 行左右，忙的时候覆盖不了 60 分钟，实际覆盖到哪里看表下的来源说明。4.4 之前 `getLog` 每行只留前 512 个字符（4.2 是 1024 个），慢操作的耗时在行尾，被截断的行算不了，表下写明有几行；实测 4.0 上带锁信息的 aggregate、`getMore` 行也常常超过 512 个字符，这些版本上最好用 profiler。
+- 只能连 mongod。
+
 ### mt.qstats()：查询效率
 
 相当于 MySQL 的 `SHOW STATUS LIKE 'Handler_read%'`：整台实例扫了多少、返回了多少、有没有全表扫描和内存排序。执行的是 `db.serverStatus()`，读其中的 `metrics`；默认间隔 1 秒采样两次，按每秒算。
@@ -1102,7 +1203,7 @@ oplogEntries: 63
 ```
 
 - **只读**：读 `system.profile`（按 `$natural` 倒着读，有上限）和 `getLog`，`{history: true}` 时再对 oplog 做一次 `aggregate`，只传回大小和键，不传内容；不打开 profiler，不改日志级别。
-- **只记录慢操作**：profiler level 1 和慢日志都看 `slowms`（还受 `sampleRate`、`filter` 影响），返回很多但很快的读不在这里。上面的例子把 `slowms` 设成了 20，所以报表的 `getMore` 都记下来了；默认 100 时只会记得更少。4.4 之前 `getLog` 每行只有前 512 个字符，命令长时后面的 `reslen`、耗时会被截掉。
+- **只记录慢操作**：profiler level 1 和慢日志都看 `slowms`（还受 `sampleRate`、`filter` 影响），返回很多但很快的读不在这里。上面的例子把 `slowms` 设成了 20，所以报表的 `getMore` 都记下来了；默认 100 时只会记得更少。4.4 之前 `getLog` 每行只有前 512 个字符（4.2 是 1024 个），命令长时后面的 `reslen`、耗时会被截掉。
 - **写入的大小**：`oplogUpdatePayload` 不是写盘的量，几十字节的修改可能落在很大的文档上。事务和 8.0 起的批量插入写在 `applyOps` 里，每一项单独算；跨分片事务按 prepare 时写的算，不看有没有提交。服务端只按时间读 oplog，读到 `maxEntries`（默认 50000）条就停；在主节点上也有开销，可以连从节点跑。经 mongos 看不了 oplog。
 - 只能连 mongod。
 
@@ -1365,7 +1466,7 @@ mt.explainLog({find: 'orders', filter: {userId: 24530, status: {$in: ['paid', 's
 - 支持 `find`、`aggregate`、`count`、`distinct`、`update`、`delete`、`findAndModify`。profile 和日志里单条的 update / remove 会自动包成 `update` / `delete` 命令；getMore 用它的原始命令（`originatingCommand`）。explain 写操作不会真的修改数据。
 - JSON 日志里的 `{"$date": ...}`、`{"$oid": ...}`、`{"$numberLong": ...}` 会换回真正的类型，否则条件就对不上了。
 - 先把整行解析完：命令用来做 explain，命令后面的 `planSummary`、`keysExamined`、`docsExamined`、`nreturned`、`hasSortStage`、`numYields`、`reslen`、耗时等就是上面「慢日志里记录的执行情况」；4.4 起的 JSON 行从 `attr` 里取，profile 文档从对应字段取。
-- 4.2 及之前，`getLog`（也就是 `mt.log()`）每行只保留前 512 个字符，命令长的话会被截断：截在命令里就没法 explain，截在后面就缺了耗时等字段。从日志**文件**里复制整行没有这个限制。
+- 4.4 之前，`getLog`（也就是 `mt.log()`）每行只保留前 512 个字符（4.2 是 1024 个），命令长的话会被截断：截在命令里就没法 explain，截在后面就缺了耗时等字段。从日志**文件**里复制整行没有这个限制。
 - 4.4 之前的文本日志，命令部分是 shell 写法：字段名不带引号、`ObjectId('...')`、`Timestamp(1, 2)`、`new Date(...)`、十六进制的 `BinData(0, D941...)`。这些都会解析成对应的类型（不用 `eval`），超过 2^53 的整数按 `NumberLong` 处理。
 
 ```

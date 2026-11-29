@@ -32,6 +32,8 @@ var calls = [
   ['mt.hot({history: true})', function () { mt.hot({ history: true, interval: 0, op: 'write' }); }],
   ['mt.bigops()', function () { mt.bigops(); }],
   ['mt.bigops({history: true})', function () { mt.bigops('mtaudit', { history: true, source: 'log' }); }],
+  ['mt.digest()', function () { mt.digest(); }],
+  ['mt.digest({source: log})', function () { mt.digest('mtaudit', { source: 'log', sort: 'count' }); }],
   ['mt.conns()', function () { mt.conns(); }],
   ['mt.builds()', function () { mt.builds(); }],
   ['mt.status()', function () { mt.status({ interval: 1 }); }],
