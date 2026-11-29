@@ -416,7 +416,7 @@ mt.config({tz: '+08:00', limit: 100})        // change them for this session
 | mt.balancer('ns', {hours, n}) | L2                                    | sh.status() migration results                                | Balancer and recent chunk migrations: collection, from / to, range, documents, duration and result of each, migrations in progress, balancer rounds; hours = how far back (24 by default), n = max rows, ns = db or collection; needs a mongos |
 +-------------------------------+---------------------------------------+--------------------------------------------------------------+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+
 
-cost is the cost level (static, from what the command runs): L0 client-side only; L1 light server-level status commands; L2 bounded diagnostic reads; L3 heavier, with limits (walking collections, oplog history, document sampling); L4 may scan widely. In parentheses: the level with that option. mt.help('name') says what each command reads
+cost is the cost level (static, from what the command runs): L0 client-side only; L1 light server-level status commands; L2 bounded diagnostic reads; L3 heavier, with limits (walking collections, oplog history, document sampling); L4 may scan widely. In parentheses: the level with that option. mt.help('name') says what each command reads; L3 and L4 paths fall back or do not run when the server is under pressure (the pressure guard), and {ignorePressure: true} runs them anyway
 All accept t() options such as {cols: ...} or {vertical: true}; mt.config({showCmd: false}) hides the native command
 mt.help('ps') shows the detailed usage, options and output columns of one command
 ```
@@ -482,17 +482,56 @@ All of them:
 
 ### Cost levels: cost
 
-The \`cost\` column of \`mt.cmds()\` and the Cost part of \`mt.help('name')\` show how much each command asks of the server. The levels are static, set from what the command actually runs, not from the server's state at the time; nor do they depend only on whether a read ticket is used, since \`\$currentOp\` and \`serverStatus\` also take CPU and serialization on a large server.
+The `cost` column of `mt.cmds()` and the Cost part of `mt.help('name')` show how much each command asks of the server. The levels are static, set from what the command actually runs, not from the server's state at the time; nor do they depend only on whether a read ticket is used, since `$currentOp` and `serverStatus` also take CPU and serialization on a large server.
 
 | Level | Meaning | Examples |
 |---|---|---|
-| L0 | client-side only, no database access | \`mt.logQuery()\`; \`t()\` / \`g()\` / \`mt.csv()\` on data already fetched (given a cursor, the cost is that query's own) |
-| L1 | light server-level status commands | \`mt.status()\`, \`mt.engine()\`, \`mt.top()\`, \`mt.vars()\`, \`mt.rsconf()\` |
-| L2 | bounded diagnostic reads: \`\$currentOp\`, the profiler, the in-memory log, a little metadata and a few documents | \`mt.ps()\`, \`mt.waits()\`, \`mt.slow()\`, \`mt.digest()\`, \`mt.repl()\`, \`mt.explain()\` (plan only) |
-| L3 | heavier, with limits: walking collections, oplog history, document sampling | \`mt.check()\`, \`mt.colls()\`, \`mt.desc()\`, \`mt.bigdocs()\`, \`mt.hot({history: true})\` |
-| L4 | may scan widely | \`mt.explain({analyze: true})\` (runs the query), \`mt.elections({history: true, hours: 0})\` (scans the whole oplog) |
+| L0 | client-side only, no database access | `mt.logQuery()`; `t()` / `g()` / `mt.csv()` on data already fetched (given a cursor, the cost is that query's own) |
+| L1 | light server-level status commands | `mt.status()`, `mt.engine()`, `mt.top()`, `mt.vars()`, `mt.rsconf()` |
+| L2 | bounded diagnostic reads: `$currentOp`, the profiler, the in-memory log, a little metadata and a few documents | `mt.ps()`, `mt.waits()`, `mt.slow()`, `mt.digest()`, `mt.repl()`, `mt.explain()` (plan only) |
+| L3 | heavier, with limits: walking collections, oplog history, document sampling | `mt.check()`, `mt.colls()`, `mt.desc()`, `mt.bigdocs()`, `mt.hot({history: true})` |
+| L4 | may scan widely | `mt.explain({analyze: true})` (runs the query), `mt.elections({history: true, hours: 0})` (scans the whole oplog) |
 
-Levels that change with an option are given in parentheses, such as \`L2 (history L3)\` or \`L3 (quick L1)\`.
+Levels that change with an option are given in parentheses, such as `L2 (history L3)` or `L3 (quick L1)`.
+
+### Pressure guard
+
+When the path a command actually runs is L3 or L4, it first runs one `serverStatus` and looks at the same five items as `mt.check()`: cache used, cache dirty, read / write tickets, the lock queue and connections, with the same thresholds (the CRIT level; change them with `mt.config({checkThresholds})` or `{thresholds}`). When any of them is CRIT, a command that can fall back to something lighter does so, and one that cannot does not run:
+
+| Command | Under pressure |
+|---|---|
+| `mt.hot({history: true})`, `mt.bigops({history: true})` | the oplog is not read, only the current state (L2) |
+| `mt.elections({history: true})` | the oplog is not scanned (L2) |
+| `mt.explain({analyze: true})`, `mt.explainLog({analyze: true})` | only the plan is taken; the query is not run (L2) |
+| `mt.latency()` | switches to `{quick: true}`, the server only (L1) |
+| `mt.colls()`, `mt.desc()`, `mt.bigdocs()`, `mt.frag()`, `mt.cache()`, `mt.unusedIdx()`, `mt.dupIdx()`, `mt.ttl()`, `mt.shards()` (without a database) | not run |
+| `mt.check()` | the per-collection checks are skipped, the rest runs (as before) |
+
+Falling back and not running are both stated at the top, with the reason, what was requested and what actually ran; nothing is swapped silently. This 8.0 server has a 0.25 GB cache, and the CRIT threshold for `cacheUsed` was lowered to 60% for the demonstration:
+
+```
+> mt.frag('shop', {thresholds: {cacheUsed: [50, 60]}})
+pressureGuard: cacheUsed 78.0% (CRIT ≥ 60%)
+    requested: L3 storage stats collection by collection
+     executed: not run
+     override: add {ignorePressure: true} to run it anyway: that skips only the pressure guard; maxTimeMS, maxColls / budgetMs, the open-file limit, maxEntries and the other limits still apply
+
+> mt.hot({history: true, thresholds: {cacheUsed: [50, 60]}})
+pressureGuard: cacheUsed 78.0% (CRIT ≥ 60%)
+    requested: {history: true} L3 also reads the last seconds of the oplog (with an entry limit)
+     executed: L2 top twice, $currentOp
+     override: add {ignorePressure: true} to run it anyway: that skips only the pressure guard; maxTimeMS, maxColls / budgetMs, the open-file limit, maxEntries and the other limits still apply
+
+-- db.adminCommand({top: 1}); sampled twice 1 s apart, /s values are per second; db.getSiblingDB('admin').aggregate([{$currentOp: {allUsers: true}}, {$match: {active: true}}])
+── writes per collection (top) ──
+...
+```
+
+- **`{ignorePressure: true}` runs it anyway**: it skips only the pressure guard; `maxTimeMS`, `maxColls` / `budgetMs`, the open-file limit, `maxEntries` and `maxBytes` still apply. The existing `force` of `mt.desc()` and `mt.bigdocs()` skips the checks before sampling, has nothing to do with this, and does not skip the pressure guard. The old `{deep: true}` of `mt.check()` still works.
+- **It looks at the node you are connected to**: that is where L3 and L4 commands run, so on a secondary it is the secondary's pressure. mongos has no cache or ticket figures (those are on the shards): it shows connections, and from 8.0 its own lock queue, and `unknown` in the header says what was not counted. `mt.shards()` reads the config servers.
+- **What cannot be read does not block**: items an older version or mongos does not have are listed under `unknown`. Without the privilege to run `serverStatus`, one line says so and the command runs as usual.
+- The check itself is one `serverStatus` (without the `repl`, `metrics` and `locks` sections), an L1 cost; when nothing is under pressure, nothing extra is printed.
+- The Cost part of `mt.help('name')` has an "under pressure" line saying what that command does.
 
 ### mt.check(): health check
 
@@ -502,7 +541,7 @@ Collects common problems into one table: each check gets OK / WARN / CRIT / UNKN
 mt.check()                  // every check
 mt.check({issues: true})    // only WARN / CRIT / UNKNOWN
 mt.check({quick: true})     // skip per-collection checks (indexes, TTL, reusable disk space)
-mt.check({deep: true})      // run the per-collection checks even when the server is under pressure (skipped by default)
+mt.check({ignorePressure: true})   // run the per-collection checks even when the server is under pressure (skipped by default; the old name deep works too)
 mt.check({maxColls: 5000, budgetMs: 120000})   // per-collection checks stop after 5000 collections or 2 minutes; 0 = no limit
 mt.check({thresholds: {lag: [30, 300], oplog: [48, 6]}})   // other thresholds for this run
 mt.config({checkThresholds: {longOps: [600, 3600]}})      // change the session's default thresholds
@@ -575,7 +614,7 @@ CRIT 1, WARN 6, OK 13, INFO 2 (per-collection checks: 4/4 collections)
 - The `advice` column holds advice or read-only commands to look further. Anything that changes the server (fsyncUnlock, turning the TTL thread back on, the profiler level, growing the oplog, compact) comes with a condition first, e.g. an fsyncLock may belong to a running backup; MongoTab never runs them itself.
 - The four per-collection checks (TTL overdue, redundant indexes, unused indexes, reusable space) share one pass: one `listCollections` per database, one `getIndexes` and one `$collStats` per collection, `$indexStats` only after 7 days of uptime, plus one query for the oldest document per TTL index.
 - By default the pass stops after 1000 collections (`maxColls`) or 30 seconds (`budgetMs`), which `mt.config()` can change; it also stops when open files plus connections get close to 80% of the limit (that stop cannot be turned off). It goes through databases and collections in name order. Collections it did not reach are not treated as fine: if these checks found nothing they are UNKNOWN with "only the first 1000/15000 collections checked (maxColls 1000)"; if they found problems they are WARN with that note added. The last line says how many collections were checked.
-- When cache used, cache dirty, read / write tickets, lock queue or connections is CRIT, the server is already struggling, so the per-collection checks are skipped by default and the last line says why; `{deep: true}` runs them anyway.
+- When cache used, cache dirty, read / write tickets, lock queue or connections is CRIT, the server is already struggling, so the per-collection checks are skipped by default and the last line says why; `{ignorePressure: true}` runs them anyway (see [Pressure guard](#pressure-guard)).
 - Before 4.4 the profiler check is SKIP: the `profile` command takes a database lock and makes writes queue while a transaction is open or a long write runs (see [mt.profile()](#mtprofile-profiler-settings)), and `mt.check()` has to be safe to run during an incident, so it is not read; look with `mt.profile()` instead.
 - Reading the oplog, listing databases, profile and the per-collection checks need a read ticket and carry `maxTimeMS`. Once one times out, the rest would most likely wait too, so they are not run one by one: they are marked UNKNOWN right away, with "not checked: find local.oplog.rs already exceeded maxTimeMS (10000 ms)". With read tickets exhausted, `mt.check()` finishes in about one `maxTimeMS`, and the checks that need no ticket (members, lag, cache, tickets, connections, long operations...) still report.
 - With many collections, start with `{quick: true}` and then look at one database at a time with `mt.dupIdx('db')`, `mt.unusedIdx('db')`, `mt.ttl('db')`, `mt.frag('db')`.

@@ -33,6 +33,13 @@ run('mt.shards distribution', function () {
   while ((mm = re2.exec(out))) byColl += Number(mm[1]);
   print(bySh > 0 && bySh === byColl ? 'chunk totals match' : 'shards ' + bySh + ' colls ' + byColl + '\n' + out);
 }, ['orders 4 chunks, 2 / 2', 'size column right', 'chunk totals match']);
+// 压力保护：mongos 上没有缓存和票据，写在 unknown 里（锁队列 8.0 起有 mongos 自己的）；只看一个库（L2）的不拦
+run('mt.shards pressure guard', function () {
+  var out = capOut(function () { mt.shards({ thresholds: { conns: [0, 0] } }); });
+  print(/^pressureGuard: conns \d+ \/ \d+ \([\d.]+%\)（CRIT ≥ 0%）\n/.test(out) && /\n +executed: 没有执行\n +unknown: cacheUsed、cacheDirty、tickets(、queue)?（拿不到，没算）\n/.test(out) && !/listShards/.test(out) ? 'stopped on mongos' : out);
+  out = capOut(function () { mt.shards('crm', { thresholds: { conns: [0, 0] }, showCmd: false }); });
+  print(!/pressureGuard/.test(out) ? 'one db unguarded' : out);
+}, ['stopped on mongos', 'one db unguarded']);
 run('mt.shards one db', function () {
   var out = capOut(function () { mt.shards('crm', { showCmd: false }); });
   print(/没有分片的集合/.test(out) && !/shop\.orders/.test(out) ? 'crm has none' : out);

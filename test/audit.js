@@ -94,6 +94,10 @@ var calls = [
   ['mt.check()', function () { mt.check(); }],
   ['mt.check({quick: true})', function () { mt.check({ quick: true }); }],
   ['mt.check({deep: true})', function () { mt.check({ deep: true }); }],
+  ['mt.check({ignorePressure: true})', function () { mt.check({ ignorePressure: true }); }],
+  // 压力保护：用阈值把连接数调成 CRIT，走不执行 / 降级的路径
+  ['mt.frag under pressure', function () { mt.frag('mtaudit', { thresholds: { conns: [0, 0] } }); }],
+  ['mt.hot({history: true}) under pressure', function () { mt.hot({ history: true, thresholds: { conns: [0, 0] } }); }],
   ['mt.help()', function () { mt.help(); mt.help('ps'); mt.cmds(); mt.config(); }]
 ];
 var errs = 0;

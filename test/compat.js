@@ -1277,13 +1277,79 @@ run('timeout mt.check', function () { timeoutAll(function () { mt.check({ table:
 run('timeout en', function () { mt.config({ lang: 'en' }); try { timeoutAll(function () { mt.dbs(); }); } finally { mt.config({ lang: 'zh' }); } }, [
   'mongotab: listDatabases did not return within 10000 ms (maxTimeMS): the server may be busy or out of read tickets; mt.ps() and mt.status() need no ticket and still work'
 ]);
-// 缓存、票据、等锁队列、连接数有 CRIT 时，默认跳过逐个集合的检查；{deep: true} 照样做。用阈值把连接数调成 CRIT
+// 缓存、票据、等锁队列、连接数有 CRIT 时，默认跳过逐个集合的检查；{ignorePressure: true}（旧的名字 deep）照样做。用阈值把连接数调成 CRIT
 run('mt.check under pressure', function () {
   var out = capOut(function () { mt.check({ thresholds: { conns: [0, 0] }, table: true }); });
-  print(/（服务器压力大：连接数 是 CRIT，跳过了逐个集合的检查；mt\.check\(\{deep: true\}\) 照样做）/.test(out) && !/冗余索引/.test(out) ? 'skipped' : out);
+  print(/（服务器压力大：连接数 是 CRIT，跳过了逐个集合的检查；mt\.check\(\{ignorePressure: true\}\) 照样做）/.test(out) && !/冗余索引/.test(out) ? 'skipped' : out);
+  out = capOut(function () { mt.check({ thresholds: { conns: [0, 0] }, ignorePressure: true, table: true }); });
+  print(/（逐个集合的检查：\d+\/\d+ 个集合）/.test(out) && /冗余索引/.test(out) ? 'ignorePressure runs it' : out);
   out = capOut(function () { mt.check({ thresholds: { conns: [0, 0] }, deep: true, table: true }); });
   print(/（逐个集合的检查：\d+\/\d+ 个集合）/.test(out) && /冗余索引/.test(out) ? 'deep runs it' : out);
-}, ['skipped', 'deep runs it']);
+}, ['skipped', 'ignorePressure runs it', 'deep runs it']);
+// 压力保护：实际执行的是 L3 / L4 的路径时先看一次 serverStatus。用阈值把连接数调成 CRIT（真实的 serverStatus）
+var pgo = function (x) { return Object.assign({ thresholds: { conns: [0, 0] } }, x || {}); };
+var PG_HEAD = /(^|\n)pressureGuard: conns \d+ \/ \d+ \([\d.]+%\)（CRIT ≥ 0%）\n/;
+run('pressure guard stops', function () {
+  var out = capOut(function () { mt.frag('mtest', pgo()); });
+  print(PG_HEAD.test(out) && /\n +requested: L3 逐个集合的存储统计\n +executed: 没有执行\n( +unknown: .*\n)? +override: 加 \{ignorePressure: true\} 照样执行：只跳过压力保护/.test(out) &&
+    !/\| orders /.test(out) && !/getCollectionInfos/.test(out) ? 'stopped' : out);
+  out = capOut(function () { mt.frag('mtest', pgo({ ignorePressure: true, showCmd: false })); });
+  print(PG_HEAD.test(out) && /executed: 按 \{ignorePressure: true\} 照样执行/.test(out) && !/override:/.test(out) && /\| orders /.test(out) ? 'ignorePressure runs it' : out);
+  var calls = {
+    colls: function () { mt.colls('mtest', pgo()); }, desc: function () { mt.desc(c, pgo()); }, bigdocs: function () { mt.bigdocs(c, pgo()); },
+    cache: function () { mt.cache(pgo()); }, unusedIdx: function () { mt.unusedIdx('mtest', pgo()); }, dupIdx: function () { mt.dupIdx('mtest', pgo()); },
+    ttl: function () { mt.ttl('mtest', pgo()); }
+  };
+  var bad = Object.keys(calls).filter(function (k) { var o2 = capOut(calls[k]); return !PG_HEAD.test(o2) || !/executed: 没有执行/.test(o2) || /\n\+-/.test(o2) || /\n-- /.test(o2); });
+  print(bad.length ? 'not stopped: ' + bad.join(', ') : 'all stopped');
+}, ['stopped', 'ignorePressure runs it', 'all stopped']);
+run('pressure guard falls back', function () {
+  var out = capOut(function () { mt.hot(pgo({ history: true, limit: 1 })); });
+  print(PG_HEAD.test(out) && /requested: \{history: true\} L3 再读最近 seconds 秒的 oplog/.test(out) && /executed: L2 top 两次、\$currentOp/.test(out) &&
+    /-- db\.adminCommand\(\{top: 1\}\)/.test(out) && !/oplog\.rs/.test(out) && !/oplog 里被更新得最多/.test(out) ? 'hot: no oplog' : out);
+  out = capOut(function () { mt.bigops(pgo({ history: true })); });
+  print(/requested: \{history: true\} L3 /.test(out) && /executed: L2 system\.profile/.test(out) && !/oplog\.rs/.test(out) ? 'bigops: no oplog' : out);
+  out = capOut(function () { mt.elections(pgo({ history: true, hours: 0 })); });
+  print(/requested: \{history: true, hours: 0\} L4 扫整个 oplog/.test(out) && /executed: L2 rs\.status/.test(out) && !/oplog\.rs/.test(out) ? 'elections: no scan' : out);
+  out = capOut(function () { mt.elections(pgo({ history: true })); });
+  print(/requested: \{history: true\} L3 再扫最近 hours 小时/.test(out) ? 'elections: L3' : out);
+  out = capOut(function () { mt.latency(pgo({ interval: 0 })); });
+  print(/requested: L3 serverStatus 两次/.test(out) && /executed: \{quick: true\} L1 只看整台/.test(out) && /-- db\.serverStatus\(\)\.opLatencies，/.test(out) && !/\| mtest\.orders /.test(out) ? 'latency: quick' : out);
+  out = capOut(function () { mt.explain(c.find({ 'customer.name': 'Alice' }), pgo({ analyze: true })); });
+  print(/requested: \{analyze: true\} L4 真的执行一遍查询/.test(out) && /executed: L2 只取计划/.test(out) && /cursor\.explain\('queryPlanner'\)/.test(out) && !/nReturned/.test(out) ? 'explain: plan only' : out);
+  out = capOut(function () { mt.explainLog({ find: 'orders', filter: { 'customer.name': 'Alice' }, $db: 'mtest' }, pgo({ analyze: true })); });
+  print(/executed: L2 只取计划/.test(out) && /verbosity: 'queryPlanner'/.test(out) ? 'explainLog: plan only' : out);
+  // 不是 L3 / L4 的路径不看压力
+  out = capOut(function () { mt.hot(pgo({ limit: 1 })); mt.latency(pgo({ quick: true, interval: 0 })); mt.explain(c.find({ 'customer.name': 'Alice' }), pgo()); });
+  print(!/pressureGuard/.test(out) ? 'light paths unguarded' : out);
+}, ['hot: no oplog', 'bigops: no oplog', 'elections: no scan', 'elections: L3', 'latency: quick', 'explain: plan only', 'explainLog: plan only', 'light paths unguarded']);
+run('pressure guard injected', function () {
+  var cache = function (used) { return { wiredTiger: { cache: { 'maximum bytes configured': 1000, 'bytes currently in the cache': used, 'tracked dirty bytes in the cache': 0 } } }; };
+  // 8.0：票据在 queues.execution；锁队列的单位是个数
+  var v8 = { queues: { execution: { read: { out: 0, totalTickets: 10 }, write: { out: 10, totalTickets: 10 } } }, globalLock: { currentQueue: { readers: 0, writers: 60 } }, connections: { current: 5, available: 95 } };
+  var out = capOut(function () { mt.frag('mtest', { _pressure: v8, showCmd: false }); });
+  print(/^pressureGuard: tickets read 0\/10, write 10\/10（CRIT ≥ 95%）、queue readers 0, writers 60（CRIT ≥ 50）\n/.test(out) && /\n +unknown: cacheUsed、cacheDirty（拿不到，没算）\n/.test(out) ? 'ok 8.0' : out);
+  // 7.0 之前：wiredTiger.concurrentTransactions；缓存 96%
+  var old = cache(960);
+  old.wiredTiger.concurrentTransactions = { read: { out: 1, totalTickets: 128 }, write: { out: 2, totalTickets: 128 } };
+  out = capOut(function () { mt.frag('mtest', { _pressure: old, showCmd: false }); });
+  print(/^pressureGuard: cacheUsed 96\.0%（CRIT ≥ 95%）\n/.test(out) && /\n +unknown: queue、conns（拿不到，没算）\n/.test(out) ? 'ok old' : out);
+  // 拿不到 serverStatus：写一行，照常执行
+  out = capOut(function () { mt.frag('mtest', { _pressure: function () { throw new Error('not authorized on admin to execute command { serverStatus: 1 }'); }, showCmd: false }); });
+  print(/^注意：压力保护没能检查（not authorized on admin to execute command \{ serverStatus: 1 \}），照常执行\n/.test(out) && /\| orders /.test(out) ? 'ok no check' : out);
+  // 没有 CRIT 什么都不多打；阈值能调
+  out = capOut(function () { mt.frag('mtest', { _pressure: cache(500), showCmd: false }); mt.frag('mtest', { _pressure: cache(960), thresholds: { cacheUsed: [97, 99] }, showCmd: false }); });
+  print(!/pressureGuard|压力保护/.test(out) && /\| orders /.test(out) ? 'ok quiet' : out);
+  // desc / bigdocs 原有的 force 不绕过压力保护
+  out = capOut(function () { mt.bigdocs(c, { _pressure: cache(960), force: true }); });
+  print(/executed: 没有执行/.test(out) ? 'ok force is not ignorePressure' : out);
+}, ['ok 8.0', 'ok old', 'ok no check', 'ok quiet', 'ok force is not ignorePressure']);
+run('mt.help pressure line', function () {
+  var out = capOut(function () { mt.help('frag'); mt.help('hot'); });
+  var ps = capOut(function () { mt.help('ps'); });
+  print(/\n  压力大时 +有 CRIT 时不执行；\{ignorePressure: true\} 照样执行\n/.test(out) && /\n  压力大时 +\{history: true\} 时有 CRIT 就不读 oplog/.test(out) &&
+    /\n  ignorePressure +true：服务器压力大时也照样执行/.test(out) && !/压力大时/.test(ps) ? 'ok' : out + ps);
+}, ['ok']);
 run('mt.check no limit', function () {
   var out = capOut(function () { mt.check({ maxColls: 0, budgetMs: 0, table: true }); });
   var m = /（逐个集合的检查：(\d+)\/(\d+) 个集合）/.exec(out);

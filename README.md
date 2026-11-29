@@ -345,6 +345,7 @@ mt.config({tz: '+08:00', limit: 100})        // 修改，只影响本会话
 
 ```
 > mt.cmds()
+true
 ── 运行状态 ──
 +------------------------------+-----------------+--------------------------------------------------------------+----------------------------------------------------------------------------------------------------------------------------------------------------------------------+
 | command                      | cost            | mysql                                                        | description                                                                                                                                                          |
@@ -418,7 +419,7 @@ mt.config({tz: '+08:00', limit: 100})        // 修改，只影响本会话
 | mt.balancer('ns', {hours, n}) | L2                                    | sh.status() migration results                                | 均衡器和最近的块迁移：每次迁移的集合、从哪到哪、范围、文档数、耗时、结果，正在进行的迁移，均衡轮次；hours 看多久（默认 24），n 最多几条，ns 库或集合；要连 mongos |
 +-------------------------------+---------------------------------------+--------------------------------------------------------------+-------------------------------------------------------------------------------------------------------------------------------------------------------------------+
 
-cost 是开销等级（静态的，按命令执行的东西定）：L0 纯客户端处理；L1 实例级的轻量状态命令；L2 有界的诊断读取；L3 开销较高、有上限（逐个集合遍历、oplog 历史、文档抽样）；L4 可能大范围扫描。括号里是加了这个选项时的等级，mt.help('名字') 里有每个命令读了什么
+cost 是开销等级（静态的，按命令执行的东西定）：L0 纯客户端处理；L1 实例级的轻量状态命令；L2 有界的诊断读取；L3 开销较高、有上限（逐个集合遍历、oplog 历史、文档抽样）；L4 可能大范围扫描。括号里是加了这个选项时的等级，mt.help('名字') 里有每个命令读了什么；L3、L4 的路径在服务器压力大时降级或不执行（压力保护），{ignorePressure: true} 照样执行
 都可以加 t() 的选项，如 {cols: ...}、{vertical: true}；mt.config({showCmd: false}) 不打印原生命令
 mt.help('ps') 看某个命令的详细用法、选项和输出的每一列
 ```
@@ -484,17 +485,56 @@ mt.ps() — 正在执行的操作    MySQL: SHOW PROCESSLIST
 
 ### 开销等级：cost
 
-\`mt.cmds()\` 的 \`cost\` 列和 \`mt.help('名字')\` 的“开销”一段，标出每个命令会对实例做多少事。等级是静态的，按命令实际执行的东西定，不看实例当时的状态；也不只看用不用读票据，\`\$currentOp\`、\`serverStatus\` 在大实例上同样要 CPU 和序列化。
+`mt.cmds()` 的 `cost` 列和 `mt.help('名字')` 的“开销”一段，标出每个命令会对实例做多少事。等级是静态的，按命令实际执行的东西定，不看实例当时的状态；也不只看用不用读票据，`$currentOp`、`serverStatus` 在大实例上同样要 CPU 和序列化。
 
 | 等级 | 含义 | 例子 |
 |---|---|---|
-| L0 | 纯客户端处理，不访问数据库 | \`mt.logQuery()\`；\`t()\` / \`g()\` / \`mt.csv()\` 处理已经拿到的数据（传游标时开销是那个查询自己的） |
-| L1 | 实例级的轻量状态命令 | \`mt.status()\`、\`mt.engine()\`、\`mt.top()\`、\`mt.vars()\`、\`mt.rsconf()\` |
-| L2 | 有界的诊断读取：\`\$currentOp\`、profiler、内存日志、少量元数据和文档 | \`mt.ps()\`、\`mt.waits()\`、\`mt.slow()\`、\`mt.digest()\`、\`mt.repl()\`、\`mt.explain()\`（只取计划） |
-| L3 | 开销较高，有上限：逐个集合遍历、oplog 历史、文档抽样 | \`mt.check()\`、\`mt.colls()\`、\`mt.desc()\`、\`mt.bigdocs()\`、\`mt.hot({history: true})\` |
-| L4 | 可能大范围扫描 | \`mt.explain({analyze: true})\`（真的执行查询）、\`mt.elections({history: true, hours: 0})\`（扫整个 oplog） |
+| L0 | 纯客户端处理，不访问数据库 | `mt.logQuery()`；`t()` / `g()` / `mt.csv()` 处理已经拿到的数据（传游标时开销是那个查询自己的） |
+| L1 | 实例级的轻量状态命令 | `mt.status()`、`mt.engine()`、`mt.top()`、`mt.vars()`、`mt.rsconf()` |
+| L2 | 有界的诊断读取：`$currentOp`、profiler、内存日志、少量元数据和文档 | `mt.ps()`、`mt.waits()`、`mt.slow()`、`mt.digest()`、`mt.repl()`、`mt.explain()`（只取计划） |
+| L3 | 开销较高，有上限：逐个集合遍历、oplog 历史、文档抽样 | `mt.check()`、`mt.colls()`、`mt.desc()`、`mt.bigdocs()`、`mt.hot({history: true})` |
+| L4 | 可能大范围扫描 | `mt.explain({analyze: true})`（真的执行查询）、`mt.elections({history: true, hours: 0})`（扫整个 oplog） |
 
-加了选项会变的写在括号里，比如 \`L2 (history L3)\`、\`L3 (quick L1)\`。
+加了选项会变的写在括号里，比如 `L2 (history L3)`、`L3 (quick L1)`。
+
+### 压力保护
+
+实际执行的是 L3、L4 的路径时，命令先执行一次 `serverStatus`，看和 `mt.check()` 一样的五项：缓存使用率、缓存脏数据、读写票据、等锁队列、连接数，阈值也一样（CRIT 那一档，`mt.config({checkThresholds})` 和 `{thresholds}` 能改）。有一项是 CRIT 时，能降级的降级，不能降级的不执行：
+
+| 命令 | 压力大时 |
+|---|---|
+| `mt.hot({history: true})`、`mt.bigops({history: true})` | 不读 oplog，只看当前的（L2） |
+| `mt.elections({history: true})` | 不扫 oplog（L2） |
+| `mt.explain({analyze: true})`、`mt.explainLog({analyze: true})` | 只取计划，不执行查询（L2） |
+| `mt.latency()` | 改成 `{quick: true}`，只看整台（L1） |
+| `mt.colls()`、`mt.desc()`、`mt.bigdocs()`、`mt.frag()`、`mt.cache()`、`mt.unusedIdx()`、`mt.dupIdx()`、`mt.ttl()`、`mt.shards()`（不指定库时） | 不执行 |
+| `mt.check()` | 跳过逐个集合的检查，其余照常（原来就是这样） |
+
+降级和不执行都在开头写明原因、要求的和实际执行的，不会悄悄换掉。下面这台 8.0 的缓存只有 0.25 GB，为了演示把 `cacheUsed` 的 CRIT 阈值调到了 60%：
+
+```
+> mt.frag('shop', {thresholds: {cacheUsed: [50, 60]}})
+pressureGuard: cacheUsed 78.0%（CRIT ≥ 60%）
+    requested: L3 逐个集合的存储统计
+     executed: 没有执行
+     override: 加 {ignorePressure: true} 照样执行：只跳过压力保护，maxTimeMS、maxColls / budgetMs、打开文件数、maxEntries 等限制照旧
+
+> mt.hot({history: true, thresholds: {cacheUsed: [50, 60]}})
+pressureGuard: cacheUsed 78.0%（CRIT ≥ 60%）
+    requested: {history: true} L3 再读最近 seconds 秒的 oplog（有条数上限）
+     executed: L2 top 两次、$currentOp
+     override: 加 {ignorePressure: true} 照样执行：只跳过压力保护，maxTimeMS、maxColls / budgetMs、打开文件数、maxEntries 等限制照旧
+
+-- db.adminCommand({top: 1})，间隔 1 秒采样两次，带 /s 的是每秒的量; db.getSiblingDB('admin').aggregate([{$currentOp: {allUsers: true}}, {$match: {active: true}}])
+── 各集合的写入（top） ──
+...
+```
+
+- **`{ignorePressure: true}` 照样执行**：只跳过压力保护，`maxTimeMS`、`maxColls` / `budgetMs`、打开文件数、`maxEntries`、`maxBytes` 这些限制照旧。`mt.desc()`、`mt.bigdocs()` 原有的 `force` 是跳过抽样前的检查，和这个无关，也不绕过压力保护。`mt.check()` 原来的 `{deep: true}` 还能用。
+- **看的是连上的这个节点**：L3、L4 的命令也在它上面执行，所以到从节点上跑时看的是从节点的压力。mongos 上没有缓存和票据（它们在各分片上），只看得到连接数，8.0 起还有 mongos 自己的锁队列，看不到的在表头的 `unknown` 里写明没算；`mt.shards()` 读的是配置服务器。
+- **拿不到的项不拦**：老版本、mongos 上没有的项写在 `unknown` 里。没有权限执行 `serverStatus` 时写一行说明，照常执行。
+- 检查本身是一次 `serverStatus`（不取 `repl`、`metrics`、`locks` 这几段），开销是 L1；不在压力大的时候什么都不多打印。
+- `mt.help('名字')` 的“开销”一段里有一行“压力大时”，写明这个命令会怎么做。
 
 ### mt.check()：一键体检
 
@@ -504,7 +544,7 @@ mt.ps() — 正在执行的操作    MySQL: SHOW PROCESSLIST
 mt.check()                  // 全部检查
 mt.check({issues: true})    // 只看 WARN / CRIT / UNKNOWN
 mt.check({quick: true})     // 跳过逐个集合的检查（索引、TTL、可回收的磁盘空间）
-mt.check({deep: true})      // 服务器压力大时也照样做逐个集合的检查（默认会跳过）
+mt.check({ignorePressure: true})   // 服务器压力大时也照样做逐个集合的检查（默认会跳过；旧的名字 deep 也行）
 mt.check({maxColls: 5000, budgetMs: 120000})   // 逐个集合的检查最多查 5000 个集合、2 分钟；0 = 不限
 mt.check({thresholds: {lag: [30, 300], oplog: [48, 6]}})   // 这一次用别的阈值
 mt.config({checkThresholds: {longOps: [600, 3600]}})      // 改本会话的默认阈值
@@ -577,7 +617,7 @@ CRIT 1，WARN 6，OK 13，INFO 2 （逐个集合的检查：4/4 个集合）
 - `advice` 列是建议或者进一步看的只读命令。会改东西的（解除 fsyncLock、打开 TTL 线程、改 profiler 级别、调大 oplog、compact）都先写了前提，比如 fsyncLock 可能是备份在用，要先确认；MongoTab 自己从不执行它们。
 - 逐个集合的四项（TTL 超期、冗余索引、没被用过的索引、可回收空间）共用一次遍历：每个库一次 `listCollections`，每个集合一次 `getIndexes`、一次 `$collStats`；运行满 7 天才查 `$indexStats`；每个 TTL 索引再查一次最老的文档。
 - 默认最多查 1000 个集合（`maxColls`）、30 秒（`budgetMs`），可以用 `mt.config()` 改；打开的文件和连接快到上限的 80% 也会停（这一条不能关）。按库名、集合名的顺序，到了就停下。没查到的集合不能算没问题：这几项没发现问题时是 UNKNOWN，value 写“只查了前 1000/15000 个集合（maxColls 1000）”；有发现时照常 WARN 并附上这句。最后一行写实际查了几个集合。
-- 缓存使用率、缓存脏数据、读写并发票据、等锁队列、连接数里有 CRIT 时，服务器已经很吃力，默认跳过逐个集合的检查，最后一行写明原因；`{deep: true}` 照样做。
+- 缓存使用率、缓存脏数据、读写并发票据、等锁队列、连接数里有 CRIT 时，服务器已经很吃力，默认跳过逐个集合的检查，最后一行写明原因；`{ignorePressure: true}` 照样做（见[压力保护](#压力保护)）。
 - 4.4 之前 profiler 这一项是 SKIP：`profile` 命令要拿库锁，库上有没提交的事务或长写入时会让写入排队（见 [mt.profile()](#mtprofileprofiler-设置)），`mt.check()` 出事时也要能放心跑，所以不查，用 `mt.profile()` 单独看。
 - 读 oplog、列库、profile 和逐个集合的检查要用读票据，都带 `maxTimeMS`。有一条超时，后面的多半也一样：不再一条条等，直接标 UNKNOWN，value 写“没查：前面的 find local.oplog.rs 已经超过 maxTimeMS（10000 ms）”。读票据用完时 `mt.check()` 大约一个 `maxTimeMS` 就结束，不用票据的几项（成员、延迟、缓存、票据、连接数、长操作等）照常出结果。
 - 集合很多时可以先 `{quick: true}`，再用 `mt.dupIdx('库')`、`mt.unusedIdx('库')`、`mt.ttl('库')`、`mt.frag('库')` 逐个库看。
