@@ -1868,7 +1868,12 @@ committed/s: 267
 
 ### mt.repl(): replica set status
 
-Like `SHOW REPLICA STATUS`. It runs `rs.status()` and only works on a replica set member.
+Like `SHOW REPLICA STATUS`. The top part is the members' state (`rs.status()`); below it is the replication pipeline of the node you are connected to: on a secondary, how fast fetching, applying and the buffer in between are going, which tells where the lag sits. It only works on a replica set member.
+
+```js
+mt.repl()                  // member state, plus this node's replication pipeline (sampled twice 1 s apart on a secondary)
+mt.repl({interval: 0})     // pipeline counts since startup, no waiting
+```
 
 | Column | Meaning |
 |---|---|
@@ -1882,20 +1887,52 @@ Like `SHOW REPLICA STATUS`. It runs `rs.status()` and only works on a replica se
 | `lastHeartbeat` | When the last heartbeat arrived |
 | `self` | `*` marks the member you are connected to |
 
+Replication pipeline (the node you are connected to):
+
+| Field | Meaning |
+|---|---|
+| `majorityLagSecs` | On the primary: how many seconds the latest write is ahead of the majority commit point, that is, how long `w: 'majority'` writes wait |
+| `oplogWindow` / `maxLagSecs` / `margin` | How long this node's oplog covers, the largest lag among members, and what is left: a member that falls behind by more than the window drops off it and needs an initial sync |
+| `fetchedOps` / `fetched` / `getMores` / `getMoreAvgMs` | Secondary: entries, bytes and getMores fetched from the sync source per second, and the average time per getMore (getMore waits for new data, so it is long when idle) |
+| `appliedOps` / `applyBatches` / `applyBatchAvgMs` | Secondary: entries and batches applied per second, and the average time per batch |
+| `buffer` / `bufferGrowth/s` | Secondary: entries fetched but not yet applied, their size and the limit (from 8.0 split into `writeBuffer` and `applyBuffer`), and how many it grows per second |
+
+Below is a three-member replica set on MongoDB 7.0: the primary keeps writing and `db3` is under `fsyncLock`. Connected to `db3`: it is 34 seconds behind, fetching goes on (about 250 entries a second), applying is 0, and the buffer grows by about 250 a second, so the bottleneck is applying on `db3` itself, not the network. (The set was just created, so the oplog window is only a minute or two.)
+
 ```
 > mt.repl()
--- rs.status()
+-- rs.status(); local.oplog.rs first / last; db.serverStatus().metrics.repl; sampled twice 1 s apart, /s values are per second
  set: rs0
-date: 2026-11-22 08:06:23.473
+date: 2026-11-28 17:14:41.556
 +-----------+-----------+--------+---------+---------------------+------------+--------+-------------------------+------+
 | name      | state     | health | lagSecs | optime              | syncSource | pingMs | lastHeartbeat           | self |
 +-----------+-----------+--------+---------+---------------------+------------+--------+-------------------------+------+
-| db1:27017 | PRIMARY   |      1 |       0 | 2026-11-22 08:06:12 |            |        |                         | *    |
-| db2:27017 | SECONDARY |      1 |       0 | 2026-11-22 08:06:12 | db1:27017  |      0 | 2026-11-22 08:06:22.561 |      |
-| db3:27017 | SECONDARY |      1 |       0 | 2026-11-22 08:06:12 | db1:27017  |      0 | 2026-11-22 08:06:22.562 |      |
+| db1:27017 | PRIMARY   |      1 |       0 | 2026-11-28 17:14:40 |            |      0 | 2026-11-28 17:14:40.880 |      |
+| db2:27017 | SECONDARY |      1 |       0 | 2026-11-28 17:14:40 | db1:27017  |      0 | 2026-11-28 17:14:40.880 |      |
+| db3:27017 | SECONDARY |      1 |      34 | 2026-11-28 17:14:06 | db1:27017  |        |                         | *    |
 +-----------+-----------+--------+---------+---------------------+------------+--------+-------------------------+------+
 3 rows in set
+
+── replication pipeline (this node) ──
+         state: SECONDARY
+   oplogWindow: 1m 44s
+    maxLagSecs: 34
+        margin: 1m 10s
+  fetchedOps/s: 249
+     fetched/s: 155.1 KB
+    getMores/s: 498
+  getMoreAvgMs: 1.43
+  appliedOps/s: 0
+applyBatches/s: 0
+        buffer: 7650 ops, 4.6 MB / 256.0 MB (1.8%)
+bufferGrowth/s: 249
+Note: applying cannot keep up with fetching: the buffer grows by 249 entries a second. The bottleneck is applying on this node (a lock such as fsyncLock, disk, many indexes, large transactions), not the network
 ```
+
+- On a secondary it tells where the lag sits from fetching, applying and the buffer, one note each: the buffer is growing (applying cannot keep up with fetching: the bottleneck is applying on this node — locks, disk, many indexes, large transactions); the buffer holds entries but none are applied and it does not grow (this node is stuck, e.g. `fsyncLock`; measured on 8.0, fetching stops too then); 10 s or more behind with an empty buffer (fetching cannot keep up: network or load on the sync source); no sync source; the buffer over 80% full (fetching pauses when it is full).
+- When the slowest member is over 1 minute behind and over half the oplog window, a note says so. The window is that of the connected node's oplog and the sync source's may differ; for an exact figure run `mt.oplog()` on the sync source.
+- Entries applied come from `apply.batchSize`, which matches the entries fetched on every version (measured: 8.0's `apply.ops` is twice that).
+- The primary has no fetching or applying, so it shows only the majority commit point and the oplog margin, and points to a secondary.
 
 ### mt.rsconf(): replica set configuration
 

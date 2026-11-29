@@ -48,6 +48,15 @@ if (MT_PHASE === 'lagged') {
   }, ['held-up insert']);
 }
 
+// mt.repl() 在锁着的从节点上：回放是 0；buffer 在涨（4.x～7.0）或者卡住不动（8.0 上拉取也跟着停），各有一行提示
+if (MT_PHASE === 'repl') {
+  run('repl: on the locked secondary', function () {
+    var out = capOut(function () { mt.repl({ showCmd: false, width: 300 }); });
+    print(/── 复制链路（连的这个节点） ──\n *state: SECONDARY\n/.test(out) && /\n *appliedOps\/s: 0\n/.test(out) && /\n *fetchedOps\/s: [\d.]+\n/.test(out) && /\n *(buffer|writeBuffer): \d+ ops, /.test(out) ? 'ok pipeline' : out);
+    print(/注意：回放跟不上拉取：buffer 每秒多 [\d.]+ 条|注意：回放停住了：buffer 里有 \d+ 条/.test(out) ? 'ok apply blocked' : out);
+  }, ['ok pipeline', 'ok apply blocked']);
+}
+
 // 写入已经停了，从节点还锁着：还在限流，但这 1 秒里没有写入等票据；interval: 0 时不说等没等
 if (MT_PHASE === 'idle') {
   run('flow: lagged, no writes', function () {
