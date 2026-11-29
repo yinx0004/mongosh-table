@@ -619,7 +619,8 @@ run('mt.colls db handle', function () { mt.colls(tdb, { cols: 'name,count', show
 run('mt.idx', function () { mt.idx('orders'.length ? 'mtest.orders' : ''); }, ['| _id_ ', '{_id: 1}', '| disk ', '| orderNo_1 ', 'unique']);
 run('mt.idx coll object', function () { mt.idx(c, 'name,key,options'); }, ['| customer.name_1_createdAt_-1 | {customer.name: 1, createdAt: -1} |']);
 run('mt.idx missing', function () { mt.idx('nope_no_such'); }, ['mongotab: 集合 test.nope_no_such 不存在']);
-run('mt.conns', function () { mt.conns(); }, ['current: ', '| client ', '| conns |']);
+run('mt.conns', function () { mt.conns(); }, ['current: ', '| client ', '| conns |', 'limit: ', '（没设 maxIncomingConnections，由打开文件数上限决定）\n', 'used%: ',
+  '-- db.serverStatus().connections; getCmdLineOpts: net; hostInfo: maxOpenFiles; ', '注意：没设 maxIncomingConnections 时，上限由 mongod 进程的打开文件数上限（ulimit -n）决定']);
 // mt.conns 分组：真实的（这个 shell 自己的连接有 appName 和 clientMetadata）；读 / 写 / 长操作的分法用 _ops 直接给 $currentOp 的结果
 run('mt.conns groupBy', function () {
   var app = capOut(function () { mt.conns({ groupBy: 'app', showCmd: false, table: true }); });
@@ -661,6 +662,26 @@ run('mt.conns injected', function () {
   var l = cn({ groupBy: 'app', longSecs: 1 });
   print(/\| api +\| +4 \| +3 \| +1 \| +2 \| +2 \|/.test(l) && /long 是已经运行 1 秒以上的（longSecs）/.test(l) ? 'ok longSecs' : l);
 }, ['ok head', 'ok client', 'ok app', 'ok driver', 'ok longSecs']);
+// 连接上限：current + available；来源、打开文件数、被拒的连接、override、建连接限速，都用注入的结果
+run('mt.conns limits injected', function () {
+  var cn = function (o) { return capOut(function () { mt.conns(Object.assign({ showCmd: false, table: true, _ops: [] }, o)); }); };
+  var c = cn({ _conns: { current: 85, available: 15, totalCreated: 900, rejected: 3 }, _cmdline: { net: { maxIncomingConnections: 100 } } });
+  print(/\n *limit: 100（maxIncomingConnections）\n *used%: 85\n *rejected: 3\n/.test(c) && !/maxOpenFiles|没设 maxIncomingConnections/.test(c) &&
+    /注意：连接数用了 85\.0%（≥ 80%）：到上限后新连接会被拒绝/.test(c) && /注意：启动以来有 3 个连接因为到了上限被拒绝/.test(c) ? 'ok set, high, rejected' : c);
+  c = cn({ _conns: { current: 85, available: 15 }, _cmdline: { net: { maxIncomingConnections: 100 } }, thresholds: { conns: [90, 95] } });
+  print(!/连接数用了/.test(c) && !/rejected/.test(c) ? 'ok thresholds, no rejected field' : c);
+  c = cn({ _conns: { current: 4, available: 16380 }, _cmdline: { net: { maxIncomingConnections: 1000000, maxIncomingConnectionsOverride: ['10.0.0.0/8', '127.0.0.1/32'], reservedAdminThreads: 2 } }, _hostInfo: { extra: { maxOpenFiles: 20480 } } });
+  print(/\n *limit: 16384（maxIncomingConnections 设的是 1000000，被打开文件数上限压住了）\n *used%: 0\n *maxOpenFiles: 20480\n *maxIncomingConnectionsOverride: 10\.0\.0\.0\/8, 127\.0\.0\.1\/32\n *reservedAdminThreads: 2\n/.test(c) &&
+    /注意：没设 maxIncomingConnections 时/.test(c) ? 'ok capped, override' : c);
+  c = cn({ _conns: { current: 4, available: 196 } });
+  print(/\n *limit: 200（没设 maxIncomingConnections，由打开文件数上限决定）\n *used%: 2\n/.test(c) && !/maxOpenFiles/.test(c) ? 'ok not set, no hostInfo' : c);
+  // 建连接限速：serverStatus 里有它的计数才读参数，打开了才显示
+  var rl = { current: 4, available: 196, queuedForEstablishment: 2, establishmentRateLimit: { rejected: 7, exempted: 0 } };
+  c = cn({ _conns: rl, _params: { ingressConnectionEstablishmentRateLimiterEnabled: true, ingressConnectionEstablishmentRatePerSec: 20, ingressConnectionEstablishmentBurstCapacitySecs: 1.7976931348623157e308, ingressConnectionEstablishmentMaxQueueDepth: 100 } });
+  print(/\n *ingressRateLimit: 每秒 20 个，突发 不限，排队上限 100\n *queuedForEstablishment: 2\n *rateLimitRejected: 7\n/.test(c) ? 'ok rate limiter' : c);
+  c = cn({ _conns: rl, _params: { ingressConnectionEstablishmentRateLimiterEnabled: false, ingressConnectionEstablishmentRatePerSec: 2147483647 } });
+  print(!/ingressRateLimit|queuedForEstablishment/.test(c) ? 'ok limiter off' : c);
+}, ['ok set, high, rejected', 'ok thresholds, no rejected field', 'ok capped, override', 'ok not set, no hostInfo', 'ok rate limiter', 'ok limiter off']);
 run('mt.oplog', function () { mt.oplog(); }, ['-- rs.printReplicationInfo()', 'maxLogical: ', 'usedLogical: ', 'fill: ', 'disk: ', 'firstEvent: ', 'window: ',
   'oplog 还没写满（用了 ', '不到 1 小时，估不出写满后能覆盖多久']);
 // Some servers (6.0.28 on GitHub's x86 runners) return hostInfo without `extra`, so maxOpenFiles is only expected when it is there.
