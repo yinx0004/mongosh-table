@@ -531,7 +531,7 @@ pressureGuard: cacheUsed 78.0%（CRIT ≥ 60%）
 ```
 
 - **`{ignorePressure: true}` 照样执行**：只跳过压力保护，`maxTimeMS`、`maxColls` / `budgetMs`、打开文件数、`maxEntries`、`maxBytes` 这些限制照旧。`mt.desc()`、`mt.bigdocs()` 原有的 `force` 是跳过抽样前的检查，和这个无关，也不绕过压力保护。`mt.check()` 原来的 `{deep: true}` 还能用。
-- **看的是连上的这个节点**：L3、L4 的命令也在它上面执行，所以到从节点上跑时看的是从节点的压力。mongos 上只看得到连接数，缓存、票据、锁队列在各分片上，表头的 `unknown` 写明没算；`mt.shards()` 读的是配置服务器。
+- **看的是连上的这个节点**：L3、L4 的命令也在它上面执行，所以到从节点上跑时看的是从节点的压力。mongos 上没有缓存和票据（它们在各分片上），只看得到连接数，8.0 起还有 mongos 自己的锁队列，看不到的在表头的 `unknown` 里写明没算；`mt.shards()` 读的是配置服务器。
 - **拿不到的项不拦**：老版本、mongos 上没有的项写在 `unknown` 里。没有权限执行 `serverStatus` 时写一行说明，照常执行。
 - 检查本身是一次 `serverStatus`（不取 `repl`、`metrics`、`locks` 这几段），开销是 L1；不在压力大的时候什么都不多打印。
 - `mt.help('名字')` 的“开销”一段里有一行“压力大时”，写明这个命令会怎么做。

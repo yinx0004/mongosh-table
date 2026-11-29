@@ -572,7 +572,7 @@
         scan: '{history: true} 时有 CRIT 就不扫 oplog；{ignorePressure: true} 照样扫',
         plan: '{analyze: true} 时有 CRIT 就只取计划，不执行查询；{ignorePressure: true} 照样执行',
         stop: '有 CRIT 时不执行；{ignorePressure: true} 照样执行',
-        stopAll: '不指定库时有 CRIT 就不执行（mongos 上只看得到连接数）；{ignorePressure: true} 照样执行'
+        stopAll: '不指定库时有 CRIT 就不执行（mongos 上看不到缓存和票据）；{ignorePressure: true} 照样执行'
       },
       costLv: { L0: '纯客户端处理', L1: '实例级的轻量状态命令', L2: '有界的诊断读取', L3: '开销较高，有上限', L4: '可能大范围扫描' },
       cmdsNote: '都可以加 t() 的选项，如 {cols: ...}、{vertical: true}；mt.config({showCmd: false}) 不打印原生命令',
@@ -1109,7 +1109,7 @@
         scan: 'with {history: true} and anything CRIT, the oplog is not scanned; {ignorePressure: true} scans it anyway',
         plan: 'with {analyze: true} and anything CRIT, only the plan is taken and the query is not run; {ignorePressure: true} runs it anyway',
         stop: 'with anything CRIT, it does not run; {ignorePressure: true} runs it anyway',
-        stopAll: 'without a database, it does not run when anything is CRIT (on mongos only connections can be seen); {ignorePressure: true} runs it anyway'
+        stopAll: 'without a database, it does not run when anything is CRIT (mongos has no cache or ticket figures); {ignorePressure: true} runs it anyway'
       },
       costLv: { L0: 'client-side only', L1: 'light server-level status', L2: 'bounded diagnostic reads', L3: 'heavier, with limits', L4: 'may scan widely' },
       cmdsNote: 'All accept t() options such as {cols: ...} or {vertical: true}; mt.config({showCmd: false}) hides the native command',
@@ -6717,7 +6717,7 @@
   // ─── 压力保护：实际执行的是 L3 / L4 的路径时，先用一次 serverStatus 看实例的压力，和 mt.check() 同样的五项
   // （缓存、脏数据、票据、锁队列、连接数）、同样的 CRIT 阈值（mt.config({checkThresholds}) 和 {thresholds} 能改）。
   // 有 CRIT 时能降级的降级、不能降级的不执行，开头写明要求的、实际执行的和原因；{ignorePressure: true} 只跳过这一层，
-  // maxTimeMS、maxColls / budgetMs、打开文件数、maxEntries 等限制照旧（mt.desc()、mt.bigdocs() 原有的 force 是另一回事，也不绕过这一层）。拿不到的项（mongos 上没有缓存、票据和锁队列）不拦，写明没算
+  // maxTimeMS、maxColls / budgetMs、打开文件数、maxEntries 等限制照旧（mt.desc()、mt.bigdocs() 原有的 force 是另一回事，也不绕过这一层）。拿不到的项（mongos 上没有缓存和票据，8.0 之前也没有锁队列）不拦，写明没算
   var PRESSURE_KEYS = ['cacheUsed', 'cacheDirty', 'tickets', 'queue', 'conns'];
   // 每个命令压力大时怎么做（mt.help 里的说明，键见 pgAct）
   var PG_ACT = { check: 'skip', latency: 'quick', hot: 'oplog', bigops: 'oplog', elections: 'scan', explain: 'plan', explainLog: 'plan',

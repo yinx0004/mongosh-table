@@ -528,7 +528,7 @@ pressureGuard: cacheUsed 78.0% (CRIT ≥ 60%)
 ```
 
 - **`{ignorePressure: true}` runs it anyway**: it skips only the pressure guard; `maxTimeMS`, `maxColls` / `budgetMs`, the open-file limit, `maxEntries` and `maxBytes` still apply. The existing `force` of `mt.desc()` and `mt.bigdocs()` skips the checks before sampling, has nothing to do with this, and does not skip the pressure guard. The old `{deep: true}` of `mt.check()` still works.
-- **It looks at the node you are connected to**: that is where L3 and L4 commands run, so on a secondary it is the secondary's pressure. On mongos only connections can be seen; cache, tickets and the lock queue are on the shards, and `unknown` in the header says they were not counted. `mt.shards()` reads the config servers.
+- **It looks at the node you are connected to**: that is where L3 and L4 commands run, so on a secondary it is the secondary's pressure. mongos has no cache or ticket figures (those are on the shards): it shows connections, and from 8.0 its own lock queue, and `unknown` in the header says what was not counted. `mt.shards()` reads the config servers.
 - **What cannot be read does not block**: items an older version or mongos does not have are listed under `unknown`. Without the privilege to run `serverStatus`, one line says so and the command runs as usual.
 - The check itself is one `serverStatus` (without the `repl`, `metrics` and `locks` sections), an L1 cost; when nothing is under pressure, nothing extra is printed.
 - The Cost part of `mt.help('name')` has an "under pressure" line saying what that command does.
