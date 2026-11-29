@@ -3065,6 +3065,7 @@ mt.pool({all: true})   // per pool as well (task executors, ShardRegistry, ReplN
 | Field | Meaning |
 |---|---|
 | header | totals over all pools; on 7.0+ also `leased`, `wasNeverUsed`, `acquired` (connection checkouts) and `slowWaits`; `replicaSetMatchingStrategy` (4.4+) |
+| pool settings (sharded clusters only) | a block under the header: the `MinSize`, `MaxSize`, `MaxConnecting`, `HostTimeoutMS`, `RefreshRequirementMS` and `RefreshTimeoutMS` of `ShardingTaskExecutorPool*`, plus `taskExecutorPoolSize` (the number of pools, 0 = CPU cores, gone in 8.0) and, from 8.0, `MaxSizeForConfigServers` / `MinSizeForConfigServers` (-1 = same as above). Current values only |
 | `host` / `set` / `state` / `pingMs` | target host; its replica set, the state the replica set monitor sees (`PRIMARY` / `SECONDARY` / `unreachable`) and ping in ms |
 | `inUse` / `available` | connections in use; idle connections ready to use |
 | `leased` | connections lent out for a long time, not counted in `inUse` (7.0+) |
@@ -3077,48 +3078,73 @@ Through the mongos of a cluster with 3 shards:
 
 ```
 > mt.pool()
--- db.adminCommand({connPoolStats: 1})
+-- db.adminCommand({connPoolStats: 1}); getParameter: ShardingTaskExecutorPool*, taskExecutorPoolSize
                      inUse: 0
-                 available: 8
+                 available: 6
                     leased: 0
-                   created: 8
+                   created: 6
                 refreshing: 0
               wasNeverUsed: 0
 replicaSetMatchingStrategy: matchPrimaryNode
-                  acquired: 76
+                  acquired: 49
                  slowWaits: 0
+
+── settings of the pools to other members (ShardingTaskExecutorPool*) ──
+                MinSize: 1
+                MaxSize: 32767
+          MaxConnecting: 2
+          HostTimeoutMS: 300000 (5m 0s)
+   RefreshRequirementMS: 60000 (1m 0s)
+       RefreshTimeoutMS: 20000 (20s)
+   taskExecutorPoolSize: 1
+MaxSizeForConfigServers: -1 (same as above)
+MinSizeForConfigServers: -1 (same as above)
+
 +--------------+-----+---------+--------+-------+-----------+--------+---------+------------+--------------+-----------+
 | host         | set | state   | pingMs | inUse | available | leased | created | refreshing | wasNeverUsed | slowWaits |
 +--------------+-----+---------+--------+-------+-----------+--------+---------+------------+--------------+-----------+
-| db-cfg:27017 | cfg | PRIMARY |    0.5 |     0 |         4 |      0 |       4 |          0 |            0 |         0 |
-| db-sh1:27017 | sh1 | PRIMARY |    0.7 |     0 |         2 |      0 |       2 |          0 |            0 |         0 |
-| db-sh2:27017 | sh2 | PRIMARY |    0.7 |     0 |         1 |      0 |       1 |          0 |            0 |         0 |
-| db-sh3:27017 | sh3 | PRIMARY |    0.8 |     0 |         1 |      0 |       1 |          0 |            0 |         0 |
+| db-cfg:27017 | cfg | PRIMARY |    0.6 |     0 |         5 |      0 |       5 |          0 |            0 |         0 |
+| db-sh1:27017 | sh1 | PRIMARY |    0.8 |       |           |        |         |            |              |           |
+| db-sh2:27017 | sh2 | PRIMARY |    0.3 |       |           |        |         |            |              |           |
+| db-sh3:27017 | sh3 | PRIMARY |    0.5 |     0 |         1 |      0 |       1 |          0 |            0 |         0 |
 +--------------+-----+---------+--------+-------+-----------+--------+---------+------------+--------------+-----------+
 4 rows in set
+Note: ShardingTaskExecutorPool* are the settings of the pools mongos (and a shard mongod) uses to reach the shards and config servers; they apply per pool and per host (the number of pools is taskExecutorPoolSize, which 8.0 no longer has): not a limit for the whole process, so MaxSize must not be compared with inUse; -1 means no limit was set, not unlimited capacity (open files, the other side's maxIncomingConnections and memory still limit it); nor are they the application driver's maxPoolSize
 ```
 
-With `sh3` stopped, the replica set monitor notices after a while: `state` turns `unreachable` and two notes follow. `created` and `wasNeverUsed` keep growing as mongos retries:
+With `sh3` stopped, the replica set monitor notices after a while: `state` turns `unreachable` and the first two notes under the tables say so. `created` and `wasNeverUsed` keep growing as mongos retries:
 
 ```
 > mt.pool({all: true})
--- db.adminCommand({connPoolStats: 1})
+-- db.adminCommand({connPoolStats: 1}); getParameter: ShardingTaskExecutorPool*, taskExecutorPoolSize
                      inUse: 0
-                 available: 9
+                 available: 2
                     leased: 0
-                   created: 26
+                   created: 9
                 refreshing: 0
-              wasNeverUsed: 16
+              wasNeverUsed: 3
 replicaSetMatchingStrategy: matchPrimaryNode
-                  acquired: 93
+                  acquired: 86
                  slowWaits: 0
+
+── settings of the pools to other members (ShardingTaskExecutorPool*) ──
+                MinSize: 1
+                MaxSize: 32767
+          MaxConnecting: 2
+          HostTimeoutMS: 300000 (5m 0s)
+   RefreshRequirementMS: 60000 (1m 0s)
+       RefreshTimeoutMS: 20000 (20s)
+   taskExecutorPoolSize: 1
+MaxSizeForConfigServers: -1 (same as above)
+MinSizeForConfigServers: -1 (same as above)
+
 +--------------+-----+-------------+--------+-------+-----------+--------+---------+------------+--------------+-----------+
 | host         | set | state       | pingMs | inUse | available | leased | created | refreshing | wasNeverUsed | slowWaits |
 +--------------+-----+-------------+--------+-------+-----------+--------+---------+------------+--------------+-----------+
-| db-cfg:27017 | cfg | PRIMARY     |    0.6 |     0 |         4 |      0 |       4 |          0 |            0 |         0 |
-| db-sh1:27017 | sh1 | PRIMARY     |    0.8 |     0 |         2 |      0 |       2 |          0 |            0 |         0 |
-| db-sh2:27017 | sh2 | PRIMARY     |    0.8 |     0 |         2 |      0 |       2 |          0 |            0 |         0 |
-| db-sh3:27017 | sh3 | unreachable |        |     0 |         1 |      0 |      18 |          0 |           16 |         0 |
+| db-cfg:27017 | cfg | PRIMARY     |      1 |     0 |         2 |      0 |       5 |          0 |            0 |         0 |
+| db-sh1:27017 | sh1 | PRIMARY     |    0.8 |       |           |        |         |            |              |           |
+| db-sh2:27017 | sh2 | PRIMARY     |    1.1 |       |           |        |         |            |              |           |
+| db-sh3:27017 | sh3 | unreachable |        |     0 |         0 |      0 |       4 |          0 |            3 |         0 |
 +--------------+-----+-------------+--------+-------+-----------+--------+---------+------------+--------------+-----------+
 4 rows in set
 
@@ -3126,20 +3152,17 @@ replicaSetMatchingStrategy: matchPrimaryNode
 +---------------------------------------+--------------+-------+-----------+--------+---------+------------+--------------+-----------+
 | pool                                  | host         | inUse | available | leased | created | refreshing | wasNeverUsed | slowWaits |
 +---------------------------------------+--------------+-------+-----------+--------+---------+------------+--------------+-----------+
-| NetworkInterfaceTL-ShardRegistry      | db-cfg:27017 |     0 |         3 |      0 |       3 |          0 |            0 |         0 |
-| NetworkInterfaceTL-ShardRegistry      | db-sh1:27017 |     0 |         1 |      0 |       1 |          0 |            0 |         0 |
-| NetworkInterfaceTL-ShardRegistry      | db-sh2:27017 |     0 |         1 |      0 |       1 |          0 |            0 |         0 |
-| NetworkInterfaceTL-ShardRegistry      | db-sh3:27017 |     0 |         0 |      0 |      17 |          0 |           16 |         0 |
+| NetworkInterfaceTL-ShardRegistry      | db-cfg:27017 |     0 |         1 |      0 |       4 |          0 |            0 |         0 |
 | NetworkInterfaceTL-TaskExecutorPool-0 | db-cfg:27017 |     0 |         1 |      0 |       1 |          0 |            0 |         0 |
-| NetworkInterfaceTL-TaskExecutorPool-0 | db-sh1:27017 |     0 |         1 |      0 |       1 |          0 |            0 |         0 |
-| NetworkInterfaceTL-TaskExecutorPool-0 | db-sh2:27017 |     0 |         1 |      0 |       1 |          0 |            0 |         0 |
-| NetworkInterfaceTL-TaskExecutorPool-0 | db-sh3:27017 |     0 |         1 |      0 |       1 |          0 |            0 |         0 |
+| NetworkInterfaceTL-TaskExecutorPool-0 | db-sh3:27017 |     0 |         0 |      0 |       4 |          0 |            3 |         0 |
 +---------------------------------------+--------------+-------+-----------+--------+---------+------------+--------------+-----------+
-8 rows in set
+3 rows in set
 Note: the replica set monitor cannot reach db-sh3:27017: requests sent there fail or hang; check the network, firewalls and that mongod
 Note: replica set sh3 has no primary (as the replica set monitor sees it): writes and default reads sent there fail
+Note: ShardingTaskExecutorPool* are the settings of the pools mongos (and a shard mongod) uses to reach the shards and config servers; they apply per pool and per host (the number of pools is taskExecutorPoolSize, which 8.0 no longer has): not a limit for the whole process, so MaxSize must not be compared with inUse; -1 means no limit was set, not unlimited capacity (open files, the other side's maxIncomingConnections and memory still limit it); nor are they the application driver's maxPoolSize
 ```
 
+- **What the pool settings cover**: `ShardingTaskExecutorPool*` are the settings of the pools mongos (and a shard mongod) uses to reach the shards and config servers. They apply per pool and per host, not to the whole process, so `MaxSize` is not compared with `inUse` and no usage is computed. A `MaxSize` of -1 means no limit was set, not unlimited capacity (open files, the other side's `maxIncomingConnections` and memory still limit it). Nor are they the application driver's `maxPoolSize`. Defaults are not shown: they differ by version (`MaxSize` is 32767 on 8.0, -1 before) and a custom build may differ too.
 - Hosts come from two places: hosts with connections in a pool, and hosts the replica set monitor (`replicaSets`) knows; so unreachable hosts are listed too.
 - A note is printed at the end when the replica set monitor cannot reach a host, when a replica set has no primary, or when checkouts waited 100 ms or more.
 - Pool sizes from mongos to the shards are set by `ShardingTaskExecutorPoolMinSize` / `MaxSize` / `MaxConnecting`; see them with `mt.vars('ShardingTaskExecutorPool')`.
@@ -3445,11 +3468,11 @@ This 8.0 server has `transactionLifetimeLimitSeconds` raised to 120 seconds:
 | shutdown      | shutdownTimeoutMillisForSignaledShutdown | 15000 (15s)     | 15000   |         | after SIGTERM, the longest wait before shutting down, telling drivers it is leaving    |
 +---------------+------------------------------------------+-----------------+---------+---------+----------------------------------------------------------------------------------------+
 12 rows in set
-Note: changed marks values that differ from the default (defaults as measured on 3.6 to 8.0)
+Note: changed marks values that differ from the default: the defaults were measured on official 3.6 to 8.0 builds, and a custom build may differ, so treat it as a hint
 Note: timeouts set by clients cannot be seen on the server: connectTimeoutMS, socketTimeoutMS, serverSelectionTimeoutMS, waitQueueTimeoutMS and the maxTimeMS of each query; see the application's connection string and driver settings
 ```
 
-- **Defaults** were measured on 3.6 to 8.0 and are the same on all of them; `changed` marks values that differ.
+- **Defaults** were measured on official 3.6 to 8.0 builds and are the same on all of them; `changed` marks values that differ. A custom build may have other defaults, so `changed` is only a hint.
 - **What else it reads**: `rs.conf().settings`, `getDefaultRWConcern` (4.4+), `getClusterParameter` (8.0+) and `getCmdLineOpts`, all L1. Rows that cannot be read are left out: without a replica set there is no election layer, the two sharding pool rows are listed only in a sharded cluster, and on mongos the shutdown row is `mongosShutdownTimeoutMillisForSignaledShutdown`.
 - **Client timeouts cannot be seen**: `connectTimeoutMS`, `socketTimeoutMS`, `serverSelectionTimeoutMS`, `waitQueueTimeoutMS` and the `maxTimeMS` of each query live in the driver; see the application's connection string and driver settings.
 - The two transaction timeouts are also in the header of `mt.txns()` (`lifetimeLimit`, `lockTimeout`).

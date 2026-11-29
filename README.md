@@ -3077,6 +3077,7 @@ mt.pool({all: true})   // 再按连接池（任务执行器、ShardRegistry、Re
 | 字段 | 说明 |
 |---|---|
 | 表头 | 所有连接池合计；7.0 起还有 `leased`、`wasNeverUsed`、`acquired`（取过多少次连接）和 `slowWaits`；`replicaSetMatchingStrategy`（4.4 起） |
+| 连接池设置（只在分片集群里） | 表头下面一小节：`ShardingTaskExecutorPool*` 的 `MinSize`、`MaxSize`、`MaxConnecting`、`HostTimeoutMS`、`RefreshRequirementMS`、`RefreshTimeoutMS`，以及 `taskExecutorPoolSize`（连接池的个数，0 = CPU 核数，8.0 起没有）和 8.0 起的 `MaxSizeForConfigServers` / `MinSizeForConfigServers`（-1 = 同上）。只显示当前值 |
 | `host` / `set` / `state` / `pingMs` | 目标主机；它属于哪个副本集、复制集监视器看到的状态（`PRIMARY` / `SECONDARY` / `unreachable`）和 ping（毫秒） |
 | `inUse` / `available` | 正在用的连接；空闲、可以直接用的连接 |
 | `leased` | 借出去、要过很久才还的连接，不算在 `inUse` 里（7.0 起） |
@@ -3089,48 +3090,73 @@ mt.pool({all: true})   // 再按连接池（任务执行器、ShardRegistry、Re
 
 ```
 > mt.pool()
--- db.adminCommand({connPoolStats: 1})
+-- db.adminCommand({connPoolStats: 1}); getParameter: ShardingTaskExecutorPool*, taskExecutorPoolSize
                      inUse: 0
-                 available: 9
+                 available: 6
                     leased: 0
-                   created: 9
+                   created: 6
                 refreshing: 0
               wasNeverUsed: 0
 replicaSetMatchingStrategy: matchPrimaryNode
-                  acquired: 82
+                  acquired: 49
                  slowWaits: 0
+
+── 连到其他节点的连接池设置（ShardingTaskExecutorPool*）──
+                MinSize: 1
+                MaxSize: 32767
+          MaxConnecting: 2
+          HostTimeoutMS: 300000 (5m 0s)
+   RefreshRequirementMS: 60000 (1m 0s)
+       RefreshTimeoutMS: 20000 (20s)
+   taskExecutorPoolSize: 1
+MaxSizeForConfigServers: -1（同上）
+MinSizeForConfigServers: -1（同上）
+
 +--------------+-----+---------+--------+-------+-----------+--------+---------+------------+--------------+-----------+
 | host         | set | state   | pingMs | inUse | available | leased | created | refreshing | wasNeverUsed | slowWaits |
 +--------------+-----+---------+--------+-------+-----------+--------+---------+------------+--------------+-----------+
-| db-cfg:27017 | cfg | PRIMARY |    0.8 |     0 |         5 |      0 |       5 |          0 |            0 |         0 |
-| db-sh1:27017 | sh1 | PRIMARY |    0.6 |     0 |         2 |      0 |       2 |          0 |            0 |         0 |
-| db-sh2:27017 | sh2 | PRIMARY |    0.7 |     0 |         1 |      0 |       1 |          0 |            0 |         0 |
-| db-sh3:27017 | sh3 | PRIMARY |    0.4 |     0 |         1 |      0 |       1 |          0 |            0 |         0 |
+| db-cfg:27017 | cfg | PRIMARY |    0.6 |     0 |         5 |      0 |       5 |          0 |            0 |         0 |
+| db-sh1:27017 | sh1 | PRIMARY |    0.8 |       |           |        |         |            |              |           |
+| db-sh2:27017 | sh2 | PRIMARY |    0.3 |       |           |        |         |            |              |           |
+| db-sh3:27017 | sh3 | PRIMARY |    0.5 |     0 |         1 |      0 |       1 |          0 |            0 |         0 |
 +--------------+-----+---------+--------+-------+-----------+--------+---------+------------+--------------+-----------+
 4 rows in set
+注意：ShardingTaskExecutorPool* 是 mongos（和分片上的 mongod）连到各分片、配置服务器的连接池设置，按“每个连接池、每个主机”生效（连接池的个数是 taskExecutorPoolSize，8.0 起没有这个参数）：不是整个进程的总上限，不能拿 MaxSize 和 inUse 比；-1 是没有显式设上限，不代表容量无限（还受打开文件数、对方的 maxIncomingConnections 和内存限制）；也不是业务驱动的 maxPoolSize
 ```
 
-把 `sh3` 停掉，过一会儿复制集监视器发现连不上，`state` 变成 `unreachable`，最后两行提示。`created` 和 `wasNeverUsed` 一直在涨，是 mongos 不停地重试建连接：
+把 `sh3` 停掉，过一会儿复制集监视器发现连不上，`state` 变成 `unreachable`，表下的前两条说明提示了出来。`created` 和 `wasNeverUsed` 一直在涨，是 mongos 不停地重试建连接：
 
 ```
 > mt.pool({all: true})
--- db.adminCommand({connPoolStats: 1})
+-- db.adminCommand({connPoolStats: 1}); getParameter: ShardingTaskExecutorPool*, taskExecutorPoolSize
                      inUse: 0
-                 available: 10
+                 available: 2
                     leased: 0
-                   created: 27
+                   created: 9
                 refreshing: 0
-              wasNeverUsed: 16
+              wasNeverUsed: 3
 replicaSetMatchingStrategy: matchPrimaryNode
-                  acquired: 107
+                  acquired: 86
                  slowWaits: 0
+
+── 连到其他节点的连接池设置（ShardingTaskExecutorPool*）──
+                MinSize: 1
+                MaxSize: 32767
+          MaxConnecting: 2
+          HostTimeoutMS: 300000 (5m 0s)
+   RefreshRequirementMS: 60000 (1m 0s)
+       RefreshTimeoutMS: 20000 (20s)
+   taskExecutorPoolSize: 1
+MaxSizeForConfigServers: -1（同上）
+MinSizeForConfigServers: -1（同上）
+
 +--------------+-----+-------------+--------+-------+-----------+--------+---------+------------+--------------+-----------+
 | host         | set | state       | pingMs | inUse | available | leased | created | refreshing | wasNeverUsed | slowWaits |
 +--------------+-----+-------------+--------+-------+-----------+--------+---------+------------+--------------+-----------+
-| db-cfg:27017 | cfg | PRIMARY     |    0.7 |     0 |         5 |      0 |       5 |          0 |            0 |         0 |
-| db-sh1:27017 | sh1 | PRIMARY     |    0.6 |     0 |         2 |      0 |       2 |          0 |            0 |         0 |
-| db-sh2:27017 | sh2 | PRIMARY     |    0.6 |     0 |         2 |      0 |       2 |          0 |            0 |         0 |
-| db-sh3:27017 | sh3 | unreachable |        |     0 |         1 |      0 |      18 |          0 |           16 |         0 |
+| db-cfg:27017 | cfg | PRIMARY     |      1 |     0 |         2 |      0 |       5 |          0 |            0 |         0 |
+| db-sh1:27017 | sh1 | PRIMARY     |    0.8 |       |           |        |         |            |              |           |
+| db-sh2:27017 | sh2 | PRIMARY     |    1.1 |       |           |        |         |            |              |           |
+| db-sh3:27017 | sh3 | unreachable |        |     0 |         0 |      0 |       4 |          0 |            3 |         0 |
 +--------------+-----+-------------+--------+-------+-----------+--------+---------+------------+--------------+-----------+
 4 rows in set
 
@@ -3138,20 +3164,17 @@ replicaSetMatchingStrategy: matchPrimaryNode
 +---------------------------------------+--------------+-------+-----------+--------+---------+------------+--------------+-----------+
 | pool                                  | host         | inUse | available | leased | created | refreshing | wasNeverUsed | slowWaits |
 +---------------------------------------+--------------+-------+-----------+--------+---------+------------+--------------+-----------+
-| NetworkInterfaceTL-ShardRegistry      | db-cfg:27017 |     0 |         4 |      0 |       4 |          0 |            0 |         0 |
-| NetworkInterfaceTL-ShardRegistry      | db-sh1:27017 |     0 |         1 |      0 |       1 |          0 |            0 |         0 |
-| NetworkInterfaceTL-ShardRegistry      | db-sh2:27017 |     0 |         1 |      0 |       1 |          0 |            0 |         0 |
-| NetworkInterfaceTL-ShardRegistry      | db-sh3:27017 |     0 |         0 |      0 |      17 |          0 |           16 |         0 |
+| NetworkInterfaceTL-ShardRegistry      | db-cfg:27017 |     0 |         1 |      0 |       4 |          0 |            0 |         0 |
 | NetworkInterfaceTL-TaskExecutorPool-0 | db-cfg:27017 |     0 |         1 |      0 |       1 |          0 |            0 |         0 |
-| NetworkInterfaceTL-TaskExecutorPool-0 | db-sh1:27017 |     0 |         1 |      0 |       1 |          0 |            0 |         0 |
-| NetworkInterfaceTL-TaskExecutorPool-0 | db-sh2:27017 |     0 |         1 |      0 |       1 |          0 |            0 |         0 |
-| NetworkInterfaceTL-TaskExecutorPool-0 | db-sh3:27017 |     0 |         1 |      0 |       1 |          0 |            0 |         0 |
+| NetworkInterfaceTL-TaskExecutorPool-0 | db-sh3:27017 |     0 |         0 |      0 |       4 |          0 |            3 |         0 |
 +---------------------------------------+--------------+-------+-----------+--------+---------+------------+--------------+-----------+
-8 rows in set
+3 rows in set
 注意：复制集监视器连不上 db-sh3:27017：发往那里的请求会失败或卡住，检查网络、防火墙和对方的 mongod
 注意：副本集 sh3 没有主节点（复制集监视器看到的）：发往它的写入和默认读会失败
+注意：ShardingTaskExecutorPool* 是 mongos（和分片上的 mongod）连到各分片、配置服务器的连接池设置，按“每个连接池、每个主机”生效（连接池的个数是 taskExecutorPoolSize，8.0 起没有这个参数）：不是整个进程的总上限，不能拿 MaxSize 和 inUse 比；-1 是没有显式设上限，不代表容量无限（还受打开文件数、对方的 maxIncomingConnections 和内存限制）；也不是业务驱动的 maxPoolSize
 ```
 
+- **连接池设置的作用范围**：`ShardingTaskExecutorPool*` 是 mongos（和分片上的 mongod）连到各分片、配置服务器的连接池设置，按“每个连接池、每个主机”生效，不是整个进程的总上限，所以不拿 `MaxSize` 和 `inUse` 比、不算使用率。`MaxSize` 是 -1 表示没有显式设上限，不代表容量无限（还受打开文件数、对方的 `maxIncomingConnections` 和内存限制）。它们也不是业务驱动的 `maxPoolSize`。不显示默认值：各版本不一样（`MaxSize` 在 8.0 是 32767，之前是 -1），定制版本也可能不同。
 - 表里的主机来自两处：连接池里有连接的主机，和复制集监视器（`replicaSets`）知道的主机；所以连不上的主机也会列出来。
 - 这些情况会在最后提示：复制集监视器连不上某个主机；某个副本集没有主节点；取连接等了 100 ms 以上。
 - mongos 连各分片的连接池大小由 `ShardingTaskExecutorPoolMinSize` / `MaxSize` / `MaxConnecting` 控制，用 `mt.vars('ShardingTaskExecutorPool')` 看。
@@ -3457,11 +3480,11 @@ mt.vars('txn', {group: 'timeouts'})   // 只看一层（或名字里含这个词
 | 关机   | shutdownTimeoutMillisForSignaledShutdown | 15000 (15s)     | 15000   |         | 收到 SIGTERM 后最多等多久再关，这段时间里告诉驱动它要关了                          |
 +--------+------------------------------------------+-----------------+---------+---------+------------------------------------------------------------------------------------+
 12 rows in set
-注意：changed 是和默认值不一样的（默认值是 3.6～8.0 实测的）
+注意：changed 是和默认值不一样的：默认值是官方 3.6～8.0 实测的，定制版本的默认值可能不同，只作参考
 注意：客户端自己的超时在服务端看不到：connectTimeoutMS、socketTimeoutMS、serverSelectionTimeoutMS、waitQueueTimeoutMS，以及每个查询带的 maxTimeMS，要看应用的连接串和驱动配置
 ```
 
-- **默认值**是在 3.6～8.0 上实测的，各版本一样；`changed` 是和默认值不一样的。
+- **默认值**是在官方 3.6～8.0 上实测的，各版本一样；`changed` 是和默认值不一样的。定制版本的默认值可能不同，`changed` 只作参考。
 - **还读了什么**：`rs.conf().settings`、`getDefaultRWConcern`（4.4 起）、`getClusterParameter`（8.0 起）、`getCmdLineOpts`，都是 L1。取不到的那几行不列：不是副本集时没有选举一层，分片连接池两行只在分片集群里列，mongos 上关机一行是 `mongosShutdownTimeoutMillisForSignaledShutdown`。
 - **客户端的超时看不到**：`connectTimeoutMS`、`socketTimeoutMS`、`serverSelectionTimeoutMS`、`waitQueueTimeoutMS` 和每个查询带的 `maxTimeMS` 在驱动里，服务端看不到，要看应用的连接串和驱动配置。
 - 事务的两个超时在 `mt.txns()` 的表头里也有（`lifetimeLimit`、`lockTimeout`）。
