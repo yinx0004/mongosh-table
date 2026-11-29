@@ -37,6 +37,8 @@ var calls = [
   ['mt.digest()', function () { mt.digest(); }],
   ['mt.digest({source: log})', function () { mt.digest('mtaudit', { source: 'log', sort: 'count' }); }],
   ['mt.conns()', function () { mt.conns(); }],
+  ["mt.conns({groupBy: 'app'})", function () { mt.conns({ groupBy: 'app' }); }],
+  ["mt.conns({groupBy: 'driver'})", function () { mt.conns({ groupBy: 'driver' }); }],
   ['mt.builds()', function () { mt.builds(); }],
   ['mt.status()', function () { mt.status({ interval: 1 }); }],
   ['mt.engine()', function () { mt.engine({ interval: 1 }); }],

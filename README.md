@@ -357,7 +357,7 @@ mt.config({tz: '+08:00', limit: 100})        // 修改，只影响本会话
 | mt.vars('pattern')           | L1              | SHOW VARIABLES                                               | 运行参数（getParameter）：名字、当前值、能不能在运行时改（4.2 起）；可传关键字、通配符或正则过滤，如 mt.vars('ttl')                                                  |
 | mt.ps({secs, ns, all, sort}) | L2              | SHOW PROCESSLIST                                             | 正在执行的操作；secs 最短秒数，ns 库或集合，all 含空闲连接，sort: 'desc' 运行最久的在前（默认）/ 'asc' / 'opid'                                                      |
 | mt.cursors({secs, ns})       | L2              | SHOW PROCESSLIST WHERE Command = 'Sleep'                     | 打开着的游标：总数、noTimeout、超时回收的；每个空闲游标的集合、空闲多久、读了多少、原始查询（4.2 起）；可传 secs、ns                                                 |
-| mt.conns()                   | L2              | PROCESSLIST GROUP BY host                                    | 按客户端 IP 统计连接数                                                                                                                                               |
+| mt.conns({groupBy})          | L2              | PROCESSLIST GROUP BY host / program_name                     | 连接来源：按客户端 IP（默认）、appName 或驱动汇总连接数、正在执行的、其中读 / 写 / 长操作各几个；groupBy: 'app' / 'driver'                                           |
 | mt.pool({all})               | L1              | ProxySQL stats_mysql_connection_pool                         | 连出去的连接池（mongos 到各分片、成员之间），按目标主机汇总；all 再按连接池列出                                                                                      |
 | mt.users('db')               | L2              | SELECT * FROM mysql.user                                     | 用户和自定义角色：每个用户的库、角色、登录方式，自定义角色的权限和被几个用户直接用到；提示没开认证、权限过大、只能用 SHA-1、没有角色的用户；可传 'db'                |
 | mt.locks({all})              | L2              | sys.innodb_lock_waits                                        | 谁在等锁、锁被谁占着；all 显示所有被占用的锁                                                                                                                         |
@@ -2936,27 +2936,58 @@ mt.builds()
 
 ### mt.conns()：连接来源
 
-按客户端 IP 统计连接数，看是哪台机器、哪个应用连得最多。
+看是哪台机器、哪个应用、哪个驱动连得最多，它们这一刻在读还是在写。相当于 MySQL 的 `PROCESSLIST GROUP BY host` / `program_name`。
+
+```js
+mt.conns()                      // 按客户端 IP
+mt.conns({groupBy: 'app'})      // 按 appName，带上来自几个 IP、用的驱动
+mt.conns({groupBy: 'driver'})   // 按驱动名和版本：看还有谁在用老驱动
+mt.conns({longSecs: 60})        // 运行 60 秒以上才算长操作（默认 10）
+```
 
 - 上面几行来自 `db.serverStatus().connections`：`current` 当前连接数，`available` 还能建多少，`totalCreated` 启动以来一共建过多少。
-- 表格来自 `$currentOp` 聚合（含空闲连接，分批返回，连接再多也不受 16MB 限制）：`conns` 连接数，`active` 其中正在执行操作的，`apps` 这些连接的 appName。
+- 表格来自 `$currentOp` 聚合（含空闲连接，分批返回，连接再多也不受 16MB 限制）：
+  - `conns`：连接数，按 `connectionId` 去重。
+  - `active`：其中正在执行操作的，不算 `$currentOp` 自己和驱动心跳的长轮询 `hello`。
+  - `reads` / `writes` / `long`：正在执行的里读、写、已经运行 `longSecs` 秒以上的各几个。`op` 是 query / getmore 算读，insert / update / remove 算写；command 按命令分类（同 `mt.cmdstats()`），aggregate 最后一个阶段是 `$out` / `$merge` 的算写。分不出读写的（建索引、监控命令等）两边都不算。
+  - `apps` / `clients` / `drivers`：这些连接的 appName；按 app 分组时是来自几个 IP、用了哪些驱动。
+- 驱动来自连接时驱动自己报的 `clientMetadata`，3.6～8.0 的空闲连接上都有。包了一层的驱动用 `|` 连起来，比如 mongosh 是 `nodejs|mongosh 7.5.0|2.14.2`。
+
+下面这台 7.0 上，`order-api` 从 3 台机器连进来、都空闲着；`report` 在跑一个慢查询，`batch-job` 有一个已经跑了 10 秒以上的批量更新。`batch-job` 和 `ops-admin` 用的是 4.4 的老 mongo shell：
 
 ```
-> mt.conns()
+> mt.conns({groupBy: 'app'})
 -- db.serverStatus().connections; db.getSiblingDB('admin').aggregate([{$currentOp: {allUsers: true, idleConnections: true}}])
-     current: 19
-   available: 8173
-totalCreated: 69
-+---------------+-------+--------+----------------+
-| client        | conns | active | apps           |
-+---------------+-------+--------+----------------+
-| 192.168.117.4 |     5 |      1 | OplogFetcher   |
-| 192.168.117.5 |     5 |      2 | mongosh 2.14.2 |
-| 192.168.117.6 |     5 |      1 | mongosh 2.14.2 |
-| 192.168.117.3 |     4 |      1 | OplogFetcher   |
-| 192.168.117.2 |     1 |      0 |                |
-+---------------+-------+--------+----------------+
+     current: 30
+   available: 8162
+totalCreated: 146
++----------------+-------+--------+-------+--------+------+---------+--------------------------------+
+| app            | conns | active | reads | writes | long | clients | drivers                        |
++----------------+-------+--------+-------+--------+------+---------+--------------------------------+
+| order-api      |    17 |      0 |     0 |      0 |    0 |       3 | nodejs|mongosh 7.5.0|2.14.2    |
+| report         |     6 |      1 |     1 |      0 |    0 |       1 | nodejs|mongosh 7.5.0|2.14.2    |
+| mongosh 2.14.2 |     5 |      0 |     0 |      0 |    0 |       1 | nodejs|mongosh 7.5.0|2.14.2    |
+| batch-job      |     1 |      1 |     0 |      1 |    1 |       1 | MongoDB Internal Client 4.4.30 |
+| ops-admin      |     1 |      0 |     0 |      0 |    0 |       1 | MongoDB Internal Client 4.4.30 |
++----------------+-------+--------+-------+--------+------+---------+--------------------------------+
 5 rows in set
+注意：active / reads / writes / long 只数这一刻正在执行的操作（不含 $currentOp 自己和驱动心跳的长轮询）；long 是已经运行 10 秒以上的（longSecs）；分不出读写的（建索引、监控命令等）两边都不算
+```
+
+```
+> mt.conns({groupBy: 'driver'})
+-- db.serverStatus().connections; db.getSiblingDB('admin').aggregate([{$currentOp: {allUsers: true, idleConnections: true}}])
+     current: 29
+   available: 8163
+totalCreated: 150
++--------------------------------+-------+--------+-------+--------+------+-----------------------------------+
+| driver                         | conns | active | reads | writes | long | apps                              |
++--------------------------------+-------+--------+-------+--------+------+-----------------------------------+
+| nodejs|mongosh 7.5.0|2.14.2    |    27 |      1 |     1 |      0 |    1 | order-api, report, mongosh 2.14.2 |
+| MongoDB Internal Client 4.4.30 |     2 |      1 |     0 |      1 |    1 | batch-job, ops-admin              |
++--------------------------------+-------+--------+-------+--------+------+-----------------------------------+
+2 rows in set
+注意：active / reads / writes / long 只数这一刻正在执行的操作（不含 $currentOp 自己和驱动心跳的长轮询）；long 是已经运行 10 秒以上的（longSecs）；分不出读写的（建索引、监控命令等）两边都不算
 ```
 
 ### mt.pool()：连出去的连接池

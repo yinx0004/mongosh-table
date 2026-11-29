@@ -355,7 +355,7 @@ mt.config({tz: '+08:00', limit: 100})        // change them for this session
 | mt.vars('pattern')           | L1              | SHOW VARIABLES                                               | Runtime parameters (getParameter): name, current value, whether it can be changed at runtime (4.2+); filter with text, a wildcard or a regex, e.g. mt.vars('ttl')                                                                                       |
 | mt.ps({secs, ns, all, sort}) | L2              | SHOW PROCESSLIST                                             | Running operations; secs = minimum seconds, ns = db or collection, all = include idle, sort: 'desc' longest running first (default) / 'asc' / 'opid'                                                                                                    |
 | mt.cursors({secs, ns})       | L2              | SHOW PROCESSLIST WHERE Command = 'Sleep'                     | Open cursors: totals, noTimeout, timed out; each idle cursor with its collection, idle time, documents returned and the query that opened it (4.2+); options secs, ns                                                                                   |
-| mt.conns()                   | L2              | PROCESSLIST GROUP BY host                                    | Connections per client IP                                                                                                                                                                                                                               |
+| mt.conns({groupBy})          | L2              | PROCESSLIST GROUP BY host / program_name                     | Where connections come from: connections, running operations and how many of them are reads / writes / long, by client IP (default), appName or driver; groupBy: 'app' / 'driver'                                                                       |
 | mt.pool({all})               | L1              | ProxySQL stats_mysql_connection_pool                         | Outgoing connection pools (mongos to shards, between members) per target host; all = per pool too                                                                                                                                                       |
 | mt.users('db')               | L2              | SELECT * FROM mysql.user                                     | Users and custom roles: each user's database, roles and login mechanisms, each custom role's privileges and how many users have it directly; notes authentication being off, overly powerful users, SHA-1 only and users without roles; optional 'db'   |
 | mt.locks({all})              | L2              | sys.innodb_lock_waits                                        | Who is waiting for a lock and who holds it; all = every lock that is held                                                                                                                                                                               |
@@ -2927,27 +2927,58 @@ It runs the `$currentOp` aggregation (with idle connections and internal threads
 
 ### mt.conns(): where connections come from
 
-Counts connections per client IP, so you can see which machine or application holds the most.
+Which machines, applications and drivers hold the most connections, and whether they are reading or writing right now. Like MySQL's `PROCESSLIST GROUP BY host` / `program_name`.
+
+```js
+mt.conns()                      // by client IP
+mt.conns({groupBy: 'app'})      // by appName, with how many IPs and which drivers
+mt.conns({groupBy: 'driver'})   // by driver name and version: who still uses an old driver
+mt.conns({longSecs: 60})        // count operations running 60 s or more as long (default 10)
+```
 
 - The lines on top come from `db.serverStatus().connections`: `current` open connections, `available` how many more can be opened, `totalCreated` how many were opened since startup.
-- The table comes from the `$currentOp` aggregation with idle connections (returned in batches, so the 16 MB limit does not apply however many connections there are): `conns` connections, `active` how many of them are running an operation, `apps` their appNames.
+- The table comes from the `$currentOp` aggregation with idle connections (returned in batches, so the 16 MB limit does not apply however many connections there are):
+  - `conns`: connections, counted once per `connectionId`.
+  - `active`: those running an operation, not counting `$currentOp` itself or driver heartbeat long-poll `hello`s.
+  - `reads` / `writes` / `long`: among the running operations, the reads, the writes and those running `longSecs` or more. `op` query / getmore is a read and insert / update / remove a write; a command goes by its category (as in `mt.cmdstats()`), and an aggregate whose last stage is `$out` / `$merge` is a write. Operations that are neither (index builds, monitoring commands, ...) count as neither.
+  - `apps` / `clients` / `drivers`: the appNames of these connections; grouped by app, how many IPs and which drivers.
+- Driver details come from the `clientMetadata` the driver sends when it connects, present on idle connections on 3.6–8.0. A wrapped driver is joined with `|`; mongosh, for instance, shows as `nodejs|mongosh 7.5.0|2.14.2`.
+
+On this 7.0 server `order-api` connects from 3 machines and is idle; `report` is running a slow query, and `batch-job` has a batch update that has run for over 10 seconds. `batch-job` and `ops-admin` use the old 4.4 mongo shell:
 
 ```
-> mt.conns()
+> mt.conns({groupBy: 'app'})
 -- db.serverStatus().connections; db.getSiblingDB('admin').aggregate([{$currentOp: {allUsers: true, idleConnections: true}}])
-     current: 17
-   available: 8175
-totalCreated: 66
-+---------------+-------+--------+----------------+
-| client        | conns | active | apps           |
-+---------------+-------+--------+----------------+
-| 192.168.117.3 |     4 |      1 | OplogFetcher   |
-| 192.168.117.4 |     4 |      1 | OplogFetcher   |
-| 192.168.117.5 |     4 |      2 | mongosh 2.14.2 |
-| 192.168.117.6 |     4 |      1 | mongosh 2.14.2 |
-| 192.168.117.2 |     1 |      0 |                |
-+---------------+-------+--------+----------------+
+     current: 29
+   available: 8163
+totalCreated: 154
++----------------+-------+--------+-------+--------+------+---------+--------------------------------+
+| app            | conns | active | reads | writes | long | clients | drivers                        |
++----------------+-------+--------+-------+--------+------+---------+--------------------------------+
+| order-api      |    17 |      0 |     0 |      0 |    0 |       3 | nodejs|mongosh 7.5.0|2.14.2    |
+| report         |     6 |      1 |     1 |      0 |    1 |       1 | nodejs|mongosh 7.5.0|2.14.2    |
+| mongosh 2.14.2 |     4 |      0 |     0 |      0 |    0 |       1 | nodejs|mongosh 7.5.0|2.14.2    |
+| batch-job      |     1 |      1 |     0 |      1 |    1 |       1 | MongoDB Internal Client 4.4.30 |
+| ops-admin      |     1 |      0 |     0 |      0 |    0 |       1 | MongoDB Internal Client 4.4.30 |
++----------------+-------+--------+-------+--------+------+---------+--------------------------------+
 5 rows in set
+Note: active / reads / writes / long count only operations running right now ($currentOp itself and driver heartbeat long-polls excluded); long means running 10 s or more (longSecs); operations that are neither reads nor writes (index builds, monitoring commands, ...) count as neither
+```
+
+```
+> mt.conns({groupBy: 'driver'})
+-- db.serverStatus().connections; db.getSiblingDB('admin').aggregate([{$currentOp: {allUsers: true, idleConnections: true}}])
+     current: 29
+   available: 8163
+totalCreated: 158
++--------------------------------+-------+--------+-------+--------+------+-----------------------------------+
+| driver                         | conns | active | reads | writes | long | apps                              |
++--------------------------------+-------+--------+-------+--------+------+-----------------------------------+
+| nodejs|mongosh 7.5.0|2.14.2    |    27 |      1 |     1 |      0 |    1 | order-api, report, mongosh 2.14.2 |
+| MongoDB Internal Client 4.4.30 |     2 |      1 |     0 |      1 |    1 | batch-job, ops-admin              |
++--------------------------------+-------+--------+-------+--------+------+-----------------------------------+
+2 rows in set
+Note: active / reads / writes / long count only operations running right now ($currentOp itself and driver heartbeat long-polls excluded); long means running 10 s or more (longSecs); operations that are neither reads nor writes (index builds, monitoring commands, ...) count as neither
 ```
 
 ### mt.pool(): outgoing connection pools
