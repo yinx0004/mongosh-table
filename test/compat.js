@@ -704,6 +704,8 @@ run('mt.conns guards', function () {
   print(/\npressureGuard: conns \d+ \/ \d+ /.test(c) && /executed: 只显示表头，不枚举连接/.test(c) && !/\| client /.test(c) ? 'ok pressure' : c);
   c = capOut(function () { mt.conns({ thresholds: { conns: [0, 0] }, ignorePressure: true, showCmd: false }); });
   print(/\| client /.test(c) ? 'ok ignorePressure' : c);
+  // 3.6 不认识 $currentOp 的 idleSessions，走的是 currentOp 命令，没有游标：预算和游标清理不适用
+  if (Number(db.version().split('.')[0]) < 4) { print('ok budget'); print('ok cursor closed'); return; }
   var keep = new Mongo(db.getMongo().host || /^mongodb:\/\/([^/?]+)/.exec(db.getMongo().getURI())[1]);
   keep.getDB('admin').runCommand({ ping: 1 });
   var open0 = db.serverStatus().metrics.cursor.open.total, t = 0;

@@ -1987,10 +1987,10 @@
       return { inprog: ops, partial: partial };
     }
     if (isAuthErr(r)) fail(M().unauthorized('currentOp'));
-    // q.strict（mt.conns() 用）：超时了不再换 currentOp 命令重来一遍（代价差不多），mongos 上只看本地时也不退回（currentOp 命令看的是各分片）。
-    // 其他命令照旧退回：读票据用完、聚合超时时 mt.ps() 还要能看（currentOp 命令不带 maxTimeMS）
+    // q.strict（mt.conns() 用）：超时了不再换 currentOp 命令重来一遍（代价差不多）。mongos 上只看本地时也不退回（currentOp 命令看的是各分片）。
+    // 其他失败照旧退回：3.6 不认识 idleSessions，聚合报 FailedToParse，靠 currentOp 命令；其他命令超时也照旧退回，读票据用完时 mt.ps() 还要能看
     if (q.strict && isTimeout(r)) throw tmoErr('$currentOp', maxT(o));
-    if (q.strict || q.local) cmdFail('$currentOp', r);
+    if (q.local) cmdFail('$currentOp', r);
     var f = runCmd(a, all ? { currentOp: 1, $all: true } : { currentOp: 1, active: true });
     return f;
   }
