@@ -357,7 +357,7 @@ mt.config({tz: '+08:00', limit: 100})        // change them for this session
 | mt.ps({secs, ns, all, sort}) | L2              | SHOW PROCESSLIST                                             | Running operations; secs = minimum seconds, ns = db or collection, all = include idle, sort: 'desc' longest running first (default) / 'asc' / 'opid'                                                                                                    |
 | mt.cursors({secs, ns})       | L2              | SHOW PROCESSLIST WHERE Command = 'Sleep'                     | Open cursors: totals, noTimeout, timed out; each idle cursor with its collection, idle time, documents returned and the query that opened it (4.2+); options secs, ns                                                                                   |
 | mt.conns({groupBy, all})     | L2 (all L3)     | PROCESSLIST GROUP BY host / program_name                     | Where connections come from: connections, running operations and how many of them are reads / writes / long, by client IP (default), appName or driver; groupBy: 'app' / 'driver'                                                                       |
-| mt.pool({all})               | L1              | ProxySQL stats_mysql_connection_pool                         | Outgoing connection pools (mongos to shards, between members) per target host; all = per pool too                                                                                                                                                       |
+| mt.pool({interval, all})     | L1              | ProxySQL stats_mysql_connection_pool                         | Outgoing connection pools (mongos to shards, between members) per target host; all = per pool too; interval = created, checked out and slow waits per second                                                                                            |
 | mt.users('db')               | L2              | SELECT * FROM mysql.user                                     | Users and custom roles: each user's database, roles and login mechanisms, each custom role's privileges and how many users have it directly; notes authentication being off, overly powerful users, SHA-1 only and users without roles; optional 'db'   |
 | mt.locks({all})              | L2              | sys.innodb_lock_waits                                        | Who is waiting for a lock and who holds it; all = every lock that is held                                                                                                                                                                               |
 | mt.waits({interval, all})    | L2              | performance_schema.events_waits_summary_global_by_event_name | Every kind of wait in one table: locks, read / write tickets, flow control, write conflicts, application threads evicting / waiting for cache / reading and writing disk, WiredTiger internal locks; rows are measured differently and are not added up |
@@ -399,7 +399,7 @@ mt.config({tz: '+08:00', limit: 100})        // change them for this session
 | mt.idx('coll')              | L2   | SHOW INDEX FROM t                | Index keys, size, usage count and options                                                                                                                                                                                |
 | mt.unusedIdx('db')          | L3   | sys.schema_unused_indexes        | Indexes never used (ops = 0), largest first; all user databases by default                                                                                                                                               |
 | mt.dupIdx('db')             | L3   | sys.schema_redundant_indexes     | Redundant indexes whose key is a prefix of another index, e.g. {a: 1} covered by {a: 1, b: 1}; all user databases by default                                                                                             |
-| mt.ttl('db')                | L3   | information_schema.EVENTS        | TTL indexes: expiry, oldest document, how far past expiry, and the TTL thread; all databases by default                                                                                                                  |
+| mt.ttl('db', {detail})      | L3   | information_schema.EVENTS        | TTL indexes: expiry, and the TTL thread; detail = also the oldest document of each index and how far past expiry; interval = deletes per second for the instance; all databases by default                               |
 +-----------------------------+------+----------------------------------+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+
 
 ── Replication ──
@@ -3150,8 +3150,9 @@ Note: active / reads / writes / long count only operations running right now ($c
 `mt.conns()` shows connections coming in from clients; `mt.pool()` shows the ones this node opens to others: mongos to the shards and config servers, or mongod to other members. It is like ProxySQL's `stats_mysql_connection_pool`, runs `connPoolStats`, and works on both mongos and mongod.
 
 ```js
-mt.pool()              // per target host
-mt.pool({all: true})   // per pool as well (task executors, ShardRegistry, ReplNetwork...)
+mt.pool()                  // per target host
+mt.pool({all: true})       // per pool as well (task executors, ShardRegistry, ReplNetwork...)
+mt.pool({interval: 10})    // sample again 10 s later: created, checked out and slow waits per second
 ```
 
 | Field | Meaning |
@@ -3254,11 +3255,36 @@ Note: replica set sh3 has no primary (as the replica set monitor sees it): write
 Note: ShardingTaskExecutorPool* are the settings of the pools mongos (and a shard mongod) uses to reach the shards and config servers; they apply per pool and per host (the number of pools is taskExecutorPoolSize, which 8.0 no longer has): not a limit for the whole process, so MaxSize must not be compared with inUse; -1 means no limit was set, not unlimited capacity (open files, the other side's maxIncomingConnections and memory still limit it); nor are they the application driver's maxPoolSize
 ```
 
+With `interval`, `connPoolStats` is read again N seconds later and the cumulative `created`, `slowWaits` and the like become per-second rates (the pool settings are not read again). Below is the primary of a three-member replica set on MongoDB 7.0, whose pools to the other two members check out a few connections a second (heartbeats, replication):
+
+```
+> mt.pool({interval: 10})
+-- db.adminCommand({connPoolStats: 1}); getCmdLineOpts: sharding.clusterRole; sampled twice 10 s apart, /s values are per second
+         inUse: 0
+     available: 6
+        leased: 0
+    refreshing: 0
+     created/s: 0.2
+   refreshed/s: 0.2
+    acquired/s: 3
+   slowWaits/s: 0
+wasNeverUsed/s: 0
+     slowWait%: 0.0%
++-----------+-------+-----------+--------+------------+-----------+-------------+------------+-------------+----------------+-----------+
+| host      | inUse | available | leased | refreshing | created/s | refreshed/s | acquired/s | slowWaits/s | wasNeverUsed/s | slowWait% |
++-----------+-------+-----------+--------+------------+-----------+-------------+------------+-------------+----------------+-----------+
+| db2:27017 |     0 |         2 |      0 |          0 |       0.1 |         0.1 |          1 |           0 |              0 |      0.0% |
+| db3:27017 |     0 |         4 |      0 |          0 |       0.1 |         0.1 |          2 |           0 |              0 |      0.0% |
++-----------+-------+-----------+--------+------------+-----------+-------------+------------+-------------+----------------+-----------+
+2 rows in set
+```
+
 - **What the pool settings cover**: `ShardingTaskExecutorPool*` are the settings of the pools mongos (and a shard mongod) uses to reach the shards and config servers. They apply per pool and per host, not to the whole process, so `MaxSize` is not compared with `inUse` and no usage is computed. A `MaxSize` of -1 means no limit was set, not unlimited capacity (open files, the other side's `maxIncomingConnections` and memory still limit it). Nor are they the application driver's `maxPoolSize`. Defaults are not shown: they differ by version (`MaxSize` is 32767 on 8.0, -1 before) and a custom build may differ too.
 - Hosts come from two places: hosts with connections in a pool, and hosts the replica set monitor (`replicaSets`) knows; so unreachable hosts are listed too.
 - A note is printed at the end when the replica set monitor cannot reach a host, when a replica set has no primary, or when checkouts waited 100 ms or more.
 - Pool sizes from mongos to the shards are set by `ShardingTaskExecutorPoolMinSize` / `MaxSize` / `MaxConnecting`; see them with `mt.vars('ShardingTaskExecutorPool')`.
 - A standalone or a one-member replica set usually has no outgoing connections; one line says so.
+- `interval` rates: `created/s`, `refreshed/s` (6.0+), `acquired/s` (checkouts, 7.0+, the checkout wait histogram's `totalCount`), `slowWaits/s` (the same histogram from `[100ms, 150ms)` up, i.e. 100 ms or more), `slowWait%` (the ratio of the two deltas, — without checkouts) and `wasNeverUsed/s` (created and closed unused). The samples are matched per host: pools that appeared, went away or whose counters went down (rebuilt, restarted) show —, on a best-effort basis; the header rates add up the hosts that could be worked out rather than using `total*`, which drop when a pool goes away. Only rates, no judgement on connection churn: `created/s` and `inUse` measure different things. `interval` defaults to 0, so the run takes as long as before.
 
 ### mt.users(): users and custom roles
 
@@ -3730,8 +3756,10 @@ These collections hold 32.8 MB in the cache, 96.1% of the cache in use
 Like checking MySQL's scheduled cleanup EVENTs (`information_schema.EVENTS`): which collections delete expired data automatically, and whether the deletes keep up.
 
 ```js
-mt.ttl()          // every database
-mt.ttl('shop')    // one database only; a db object works too
+mt.ttl()                    // every database: TTL indexes and expiry, plus the TTL thread's state
+mt.ttl('shop')              // one database only; a db object works too
+mt.ttl({detail: true})      // also the oldest document of each index and how overdue it is
+mt.ttl({interval: 60})      // read metrics.ttl again 60 s later for the instance's deletes per second
 ```
 
 The lines on top are the TTL background thread: `ttlMonitorEnabled` whether it runs, `ttlMonitorSleepSecs` how often it scans (60 seconds by default), `passes` how many scans it made and `deletedDocuments` how many documents it deleted (both since startup). Below, one row per TTL:
@@ -3742,29 +3770,63 @@ The lines on top are the TTL background thread: `ttlMonitorEnabled` whether it r
 | `index` | TTL index name; `(timeseries)` for time series collections and `(clustered)` for clustered collections, whose expiry is set on the collection rather than an index |
 | `field` | The date field expiry is based on |
 | `expireAfterSeconds` / `expire` | Expiry in seconds and as a duration |
-| `oldest` | The oldest value of that field (read along the TTL index, so it is fast) |
-| `overdueSecs` | How many seconds the oldest document is past its expiry |
+| `oldest` | With `detail`: the oldest value of that field (read along the TTL index, explained first and read only when the plan is a bounded index scan) |
+| `overdueSecs` | With `detail`: how many seconds the oldest document is past its expiry |
+| `deleted/s` / `passes+` / `subPasses+` | With `interval` (header): deletes per second for the whole instance, and passes during the window |
 | `options` | `partial=filter`, `hidden` |
+
+**The oldest document of each index is no longer read by default** (earlier versions did): with many TTL indexes the explains and reads add up. Use `{detail: true}` for `oldest` / `overdueSecs`.
+
+Below is the `shop` database on MongoDB 7.0: the TTL thread is paused, and 30,000 `sessions` and one `carts` document have expired. By default only the indexes are listed:
 
 ```
 > mt.ttl('shop')
 -- db.getSiblingDB('shop'): getCollectionInfos() + each getIndexes() → expireAfterSeconds; getParameter ttlMonitor*; serverStatus().metrics.ttl
   ttlMonitorEnabled: false
 ttlMonitorSleepSecs: 60
-             passes: 0
-   deletedDocuments: 0
-+---------------+---------------+-----------+--------------------+------------+-------------------------+-------------+---------+
-| ns            | index         | field     | expireAfterSeconds | expire     | oldest                  | overdueSecs | options |
-+---------------+---------------+-----------+--------------------+------------+-------------------------+-------------+---------+
-| shop.sessions | lastSeen_1    | lastSeen  |               1800 | 30m 0s     | 2026-11-21 19:55:49.627 |       49742 |         |
-| shop.orders   | ttl_createdAt | createdAt |           31536000 | 365d 0h 0m | 2026-05-06 10:14:49.538 |           0 |         |
-| shop.metrics  | (timeseries)  | ts        |             604800 | 7d 0h 0m   |                         |             |         |
-+---------------+---------------+-----------+--------------------+------------+-------------------------+-------------+---------+
+             passes: 3
+   deletedDocuments: 60004
+          subPasses: 3
++---------------+-------------+-----------+--------------------+-----------+-----------------------------+
+| ns            | index       | field     | expireAfterSeconds | expire    | options                     |
++---------------+-------------+-----------+--------------------+-----------+-----------------------------+
+| shop.carts    | updatedAt_1 | updatedAt |             604800 | 7d 0h 0m  | partial={status: abandoned} |
+| shop.events   | at_1        | at        |            2592000 | 30d 0h 0m |                             |
+| shop.sessions | lastSeen_1  | lastSeen  |               1800 | 30m 0s    |                             |
++---------------+-------------+-----------+--------------------+-----------+-----------------------------+
 3 rows in set
+Note: the oldest document of each TTL index is not read by default; for oldest and overdueSecs use mt.ttl({detail: true}) (each TTL index is explained first and read only when the plan is bounded)
+```
+
+With the TTL thread back on and `detail: true, interval: 60`: the partial index on `carts` gets its filter merged and its oldest document read; the index on `events` is multikey (one `at` is an array), so sorting by it would read the whole date range and it is skipped, with the reason at the end. The TTL thread ran one pass in these 60 seconds and deleted 30,000 documents:
+
+```
+> mt.ttl('shop', {detail: true, interval: 60})
+-- db.getSiblingDB('shop'): getCollectionInfos() + each getIndexes() → expireAfterSeconds; each TTL index: explain, then the oldest document through it; getParameter ttlMonitor*; serverStatus().metrics.ttl; sampled twice 60 s apart, /s values are per second
+  ttlMonitorEnabled: true
+ttlMonitorSleepSecs: 60
+             passes: 4
+   deletedDocuments: 90006
+          subPasses: 4
+          deleted/s: 500
+            passes+: 1
+         subPasses+: 1
++---------------+-------------+-----------+--------------------+-----------+-------------------------+-------------+-----------------------------+
+| ns            | index       | field     | expireAfterSeconds | expire    | oldest                  | overdueSecs | options                     |
++---------------+-------------+-----------+--------------------+-----------+-------------------------+-------------+-----------------------------+
+| shop.carts    | updatedAt_1 | updatedAt |             604800 | 7d 0h 0m  | 2026-11-20 18:36:17.310 |      172828 | partial={status: abandoned} |
+| shop.sessions | lastSeen_1  | lastSeen  |               1800 | 30m 0s    | 2026-11-29 16:31:17.320 |        5728 |                             |
+| shop.events   | at_1        | at        |            2592000 | 30d 0h 0m |                         |             |                             |
++---------------+-------------+-----------+--------------------+-----------+-------------------------+-------------+-----------------------------+
+3 rows in set
+Note: the oldest document was not read for these TTL indexes (it would read too much): shop.events.at_1 (multikey, would read the whole date range)
+Note: deleted/s is for the whole instance: it does not tell which collection is being cleaned or which one is behind
 ```
 
 - `overdueSecs` should normally be 0 or about the TTL thread interval (60 seconds). Much more means TTL cannot keep up (too much expired data), or the thread is not running (`ttlMonitorEnabled: false` as above). Documents whose field is not a date are never deleted by TTL and are not counted in `oldest`.
-- Only plain TTL indexes get `oldest` / `overdueSecs`; they are left empty for indexes with a `partialFilterExpression`, time series and clustered collections.
+- With `detail`, each TTL index is explained first (`explain('queryPlanner')`, not executed) and its oldest document read only when the plan is a bounded index scan: a multikey index cannot return its sort order from the index and would read the whole date range (measured), so it is skipped; a hidden one cannot be hinted (measured on 4.4 and 8.0) and is skipped; one with `partialFilterExpression` gets the filter merged with `$and`; time series and clustered collections (expiry set on the collection) are left blank. Skipped ones are listed at the end with the reason.
+- `interval` reads `serverStatus().metrics.ttl` once more without walking the indexes again; with `detail` too, the indexes are walked first (`oldest` is as of the start) and then it waits out the rest. `deleted/s` is for the whole instance and does not say which collection is being cleaned or is behind. A delta of 0 shows as 0 with a note that no deletes were seen in the window, which does not mean there is no backlog or that the TTL thread is stuck; when `interval` is shorter than `ttlMonitorSleepSecs` the window may catch no pass at all, which is noted too.
+- Cost: listing TTL indexes walks the collections (L3, with the pressure guard, `maxColls` and `budgetMs`); `interval` adds one `serverStatus`.
 - Secondaries do not delete on their own; the deletes replicate from the primary.
 
 ### mt.log(): recent log lines
