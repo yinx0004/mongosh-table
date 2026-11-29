@@ -1130,9 +1130,26 @@ run('mt.users one db', function () {
   d.runCommand({ dropAllUsersFromDatabase: 1 }); d.runCommand({ dropAllRolesFromDatabase: 1 }); a.dropUser('mtops'); a.dropUser('mtmon'); a.dropRole('mtmon');
 })();
 // 单节点副本集通常没有连出去的连接：要么是空表的提示，要么是表；不该有提示
+// mt.pool() 的连接池参数：只在分片集群里显示，只显示当前值；-1 写成未设上限 / 同上，taskExecutorPoolSize 0 = CPU 核数；名字去掉前缀
+run('mt.pool params injected', function () {
+  var pl = function (o) { return capOut(function () { mt.pool(Object.assign({ showCmd: false }, o)); }); };
+  var c = pl({ _sharded: true, _poolParams: { ShardingTaskExecutorPoolMinSize: 1, ShardingTaskExecutorPoolMaxSize: -1, ShardingTaskExecutorPoolMaxConnecting: 2, ShardingTaskExecutorPoolHostTimeoutMS: 300000,
+    ShardingTaskExecutorPoolRefreshRequirementMS: 60000, ShardingTaskExecutorPoolRefreshTimeoutMS: 20000, taskExecutorPoolSize: 0, someOtherParam: 5 } });
+  print(/\n── 连到其他节点的连接池设置（ShardingTaskExecutorPool\*）──\n *MinSize: 1\n *MaxSize: -1（未设上限）\n *MaxConnecting: 2\n *HostTimeoutMS: 300000 \(5m 0s\)\n *RefreshRequirementMS: 60000 \(1m 0s\)\n *RefreshTimeoutMS: 20000 \(20s\)\n *taskExecutorPoolSize: 0（= CPU 核数）\n/.test(c) &&
+    !/ShardingTaskExecutorPoolMinSize:|someOtherParam|used%|default/.test(c) && /注意：ShardingTaskExecutorPool\* 是 mongos（和分片上的 mongod）连到各分片、配置服务器的连接池设置，按“每个连接池、每个主机”生效/.test(c) ? 'ok 3.6 style' : c);
+  c = pl({ _sharded: true, _poolParams: { ShardingTaskExecutorPoolMinSize: 1, ShardingTaskExecutorPoolMaxSize: 32767, ShardingTaskExecutorPoolMaxSizeForConfigServers: -1, ShardingTaskExecutorPoolMinSizeForConfigServers: -1 } });
+  print(/\n *MaxSize: 32767\n *MaxSizeForConfigServers: -1（同上）\n *MinSizeForConfigServers: -1（同上）\n/.test(c) && !/\n *taskExecutorPoolSize:/.test(c) ? 'ok 8.0 style' : c);
+  c = pl({ _sharded: false, _poolParams: { ShardingTaskExecutorPoolMinSize: 1 } });
+  print(!/连接池设置|ShardingTaskExecutorPool/.test(c) ? 'ok not sharded' : c);
+}, ['ok 3.6 style', 'ok 8.0 style', 'ok not sharded']);
+// 普通副本集：用 getCmdLineOpts 判断不是分片集群，不显示连接池参数
+run('mt.pool not sharded', function () {
+  var c = capOut(function () { mt.pool(); });
+  print(/^-- db\.adminCommand\(\{connPoolStats: 1\}\); getCmdLineOpts: sharding\.clusterRole\n/.test(c) && !/getParameter|连接池设置|ShardingTaskExecutorPool/.test(c) ? 'ok' : c);
+}, ['ok']);
 run('mt.pool', function () {
   var out = capOut(function () { mt.pool(); });
-  print(/^-- db\.adminCommand\(\{connPoolStats: 1\}\)\n +inUse: \d+\n/.test(out) ? 'header' : out);
+  print(/^-- db\.adminCommand\(\{connPoolStats: 1\}\); getCmdLineOpts: sharding\.clusterRole\n +inUse: \d+\n/.test(out) ? 'header' : out);
   print(/没有连出去的连接|\| host +\|/.test(out) ? 'rows or none' : out);
   print(/注意：/.test(out) ? out : 'no notes');
   print(/slowWaits: \d+/.test(out) === (vmaj >= 7) ? 'slowWaits right' : out);

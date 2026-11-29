@@ -70,6 +70,12 @@ run('mt.conns on mongos', function () {
   print(/(^|\n) *scope: 这个 mongos 的入站连接（\$currentOp 加 localOps）\n/.test(oc) ? 'ok scope' : oc);
   keep.length = 0;
 }, CONN_EXPECT);
+// mt.pool() 在 mongos 上：表头下面有连接池参数一小节和作用范围的说明
+run('mt.pool params on mongos', function () {
+  var c = capOut(function () { mt.pool(); });
+  print(/^-- db\.adminCommand\(\{connPoolStats: 1\}\); getParameter: ShardingTaskExecutorPool\*, taskExecutorPoolSize\n/.test(c) && /\n── 连到其他节点的连接池设置（ShardingTaskExecutorPool\*）──\n *MinSize: \d+\n *MaxSize: /.test(c) &&
+    /\n *HostTimeoutMS: \d+ \(/.test(c) && /注意：ShardingTaskExecutorPool\* 是 mongos/.test(c) ? 'ok' : c);
+}, ['ok']);
 run('mt.shards one db', function () {
   var out = capOut(function () { mt.shards('crm', { showCmd: false }); });
   print(/没有分片的集合/.test(out) && !/shop\.orders/.test(out) ? 'crm has none' : out);
@@ -166,7 +172,7 @@ run('mongos: mongod-only commands', function () {
     print(/当前连的是 mongos/.test(out) ? k + ': mongos message' : k + ': ' + out);
   });
 }, ['check: mongos message', 'engine: mongos message', 'qstats: mongos message', 'profile: mongos message', 'rsconf: mongos message', 'flow: mongos message', 'initialSync: mongos message', 'bigops: mongos message', 'digest: mongos message', 'waits: mongos message']);
-// mongos 连出去的连接池：各分片和配置服务器都在表里（sh3 没连接也会从复制集监视器列出来），都是主节点，没有提示
+// mongos 连出去的连接池：各分片和配置服务器都在表里（sh3 没连接也会从复制集监视器列出来），都是主节点；除了连接池参数的作用范围，没有别的提示
 run('mongos: mt.pool', function () {
   db.getSiblingDB('shop').orders.find({ customerId: { $gt: 0 } }).itcount();
   var out = capOut(function () { mt.pool({ showCmd: false }); });
@@ -175,7 +181,7 @@ run('mongos: mt.pool', function () {
     print(new RegExp('\\| \\S+-' + s + ':27017 \\| ' + s + ' +\\| PRIMARY \\|').test(out) ? s + ' primary' : s + ': ' + out);
   });
   print(/\| slowWaits \|/.test(out) === (vmaj >= 7) ? 'slowWaits right' : out);
-  print(/注意：/.test(out) ? out : 'no notes');
+  print(out.split('\n').filter(function (l) { return /^注意：/.test(l) && !/^注意：ShardingTaskExecutorPool\* 是 mongos/.test(l); }).length ? out : 'no notes');
   out = capOut(function () { mt.pool({ all: true, showCmd: false }); });
   print(/── 各连接池 ──/.test(out) && /\| NetworkInterface\w+-TaskExecutorPool-\d+ /.test(out) ? 'per pool' : out);
 }, ['header', 'cfg primary', 'sh1 primary', 'sh2 primary', 'sh3 primary', 'slowWaits right', 'no notes', 'per pool']);
