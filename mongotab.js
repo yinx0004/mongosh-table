@@ -550,10 +550,12 @@
         status: '版本、角色、ops/s、连接、缓存等关键指标',
         check: '一键体检：复制、oplog、缓存、连接、长操作、长事务、TTL、冗余 / 没用的索引等，每项给 OK / WARN / CRIT / UNKNOWN 和建议；quick 跳过逐个集合的检查，issues 只看有问题的'
       },
+      costLegend: 'cost 是开销等级（静态的，按命令执行的东西定）：L0 纯客户端处理；L1 实例级的轻量状态命令；L2 有界的诊断读取；L3 开销较高、有上限（逐个集合遍历、oplog 历史、文档抽样）；L4 可能大范围扫描。括号里是加了这个选项时的等级，mt.help(\'名字\') 里有每个命令读了什么',
+      costLv: { L0: '纯客户端处理', L1: '实例级的轻量状态命令', L2: '有界的诊断读取', L3: '开销较高，有上限', L4: '可能大范围扫描' },
       cmdsNote: '都可以加 t() 的选项，如 {cols: ...}、{vertical: true}；mt.config({showCmd: false}) 不打印原生命令',
       cmdsMore: "mt.help('ps') 看某个命令的详细用法、选项和输出的每一列",
       groups: { run: '运行状态', query: '慢查询和执行计划', store: '存储和索引', repl: '复制' },
-      hd: { usage: '用法：', opts: '选项：', out: '输出：', notes: '说明：', see: '另见：', common: '都可以加 t() 的选项（cols、exclude、limit、vertical、table、tz...）；mt.config({showCmd: false}) 不打印原生命令' },
+      hd: { usage: '用法：', opts: '选项：', cost: '开销：', costDefault: '默认', out: '输出：', notes: '说明：', see: '另见：', common: '都可以加 t() 的选项（cols、exclude、limit、vertical、table、tz...）；mt.config({showCmd: false}) 不打印原生命令' },
       noHelp: '没有叫 {0} 的命令。可以看：{1|、}',
       loaded: 'MongoTab {0} 已加载：t(x) 表格 / g(x) 竖排 / mt.help()   时区 {1}',
       skipped: function (names) {
@@ -1063,10 +1065,12 @@
         status: 'Version, role, ops/s, connections, cache and other key metrics',
         check: 'Health check: replication, oplog, cache, connections, long operations and transactions, TTL, redundant / unused indexes and more, each with OK / WARN / CRIT / UNKNOWN and advice; quick skips per-collection checks, issues shows only problems'
       },
+      costLegend: 'cost is the cost level (static, from what the command runs): L0 client-side only; L1 light server-level status commands; L2 bounded diagnostic reads; L3 heavier, with limits (walking collections, oplog history, document sampling); L4 may scan widely. In parentheses: the level with that option. mt.help(\'name\') says what each command reads',
+      costLv: { L0: 'client-side only', L1: 'light server-level status', L2: 'bounded diagnostic reads', L3: 'heavier, with limits', L4: 'may scan widely' },
       cmdsNote: 'All accept t() options such as {cols: ...} or {vertical: true}; mt.config({showCmd: false}) hides the native command',
       cmdsMore: "mt.help('ps') shows the detailed usage, options and output columns of one command",
       groups: { run: 'Server activity', query: 'Slow queries and plans', store: 'Storage and indexes', repl: 'Replication' },
-      hd: { usage: 'Usage:', opts: 'Options:', out: 'Output:', notes: 'Notes:', see: 'See also:', common: 'All take t() options (cols, exclude, limit, vertical, table, tz...); mt.config({showCmd: false}) hides the native command' },
+      hd: { usage: 'Usage:', opts: 'Options:', cost: 'Cost:', costDefault: 'default', out: 'Output:', notes: 'Notes:', see: 'See also:', common: 'All take t() options (cols, exclude, limit, vertical, table, tz...); mt.config({showCmd: false}) hides the native command' },
       noHelp: 'No command named {0}. Available: {1|, }',
       loaded: 'MongoTab {0} loaded: t(x) table / g(x) vertical / mt.help()   time zone {1}',
       skipped: function (names) {
@@ -6548,6 +6552,72 @@
     ["mt.ttl('db')", 'information_schema.EVENTS', 'ttl'],
     ['mt.log({n, grep, sev})', 'performance_schema.error_log', 'log']
   ];
+  // ─── 开销等级（静态的，按命令实际执行的东西定，不看实例当时的状态）：
+  // L0 纯客户端处理；L1 实例级的轻量状态命令；L2 有界的诊断读取（$currentOp、profiler、内存日志、少量元数据和文档）；
+  // L3 开销较高、有上限（逐个集合遍历、oplog 历史、文档抽样）；L4 可能大范围扫描（执行查询本身、不设范围的历史）。
+  // 不只看用不用读票据：$currentOp、serverStatus 在大实例上也要 CPU 和序列化。
+  // 每项：[等级, 中文说明, 英文说明, 加了选项时的等级 [[选项, 等级, 中文, 英文], ...]]
+  var COST = {
+    check: ['L3', 'serverStatus、rs.status、$currentOp，再逐个集合看索引、TTL、可回收空间（受 maxColls、budgetMs 限制）', 'serverStatus, rs.status, $currentOp, then indexes, TTL and reusable space collection by collection (limited by maxColls and budgetMs)',
+      [['{quick: true}', 'L2', '不逐个集合看', 'no per-collection checks']]],
+    status: ['L1', 'serverStatus 两次', 'serverStatus twice'],
+    engine: ['L1', 'serverStatus 两次', 'serverStatus twice'],
+    host: ['L1', 'hostInfo、buildInfo、getCmdLineOpts', 'hostInfo, buildInfo, getCmdLineOpts'],
+    mem: ['L1', 'serverStatus', 'serverStatus'],
+    vars: ['L1', 'getParameter', 'getParameter'],
+    ps: ['L2', '$currentOp', '$currentOp'],
+    cursors: ['L2', 'serverStatus 两次、$currentOp（空闲游标）', 'serverStatus twice, $currentOp (idle cursors)'],
+    conns: ['L2', '$currentOp（包括空闲连接）', '$currentOp (idle connections included)'],
+    pool: ['L1', 'connPoolStats', 'connPoolStats'],
+    users: ['L2', 'usersInfo（所有库）、rolesInfo', 'usersInfo (all databases), rolesInfo'],
+    locks: ['L2', 'lockInfo、$currentOp', 'lockInfo, $currentOp'],
+    waits: ['L2', 'serverStatus 两次、$currentOp', 'serverStatus twice, $currentOp'],
+    conflicts: ['L2', 'serverStatus 两次、$currentOp、profiler（有上限）或 getLog', 'serverStatus twice, $currentOp, the profiler (with limits) or getLog'],
+    hot: ['L2', 'top 两次、$currentOp', 'top twice, $currentOp', [['{history: true}', 'L3', '再读最近 seconds 秒的 oplog（有条数上限）', 'also reads the last seconds of the oplog (with an entry limit)']]],
+    txns: ['L2', 'serverStatus 两次、$currentOp', 'serverStatus twice, $currentOp'],
+    top: ['L1', 'top 两次', 'top twice'],
+    latency: ['L3', 'serverStatus 两次，逐个集合 $collStats latencyStats（受 maxColls、budgetMs 限制）', 'serverStatus twice, $collStats latencyStats collection by collection (limited by maxColls and budgetMs)',
+      [['{quick: true}', 'L1', '只看整台', 'the server only']]],
+    builds: ['L2', '$currentOp', '$currentOp'],
+    slow: ['L2', '读 system.profile，读够 limit 条就停', 'reads system.profile, stopping at limit'],
+    profile: ['L2', '每个库 profile: -1，system.profile 的 $collStats 和第一条 / 最后一条', 'profile: -1 per database, $collStats and the first / last entry of system.profile'],
+    digest: ['L2', 'system.profile（有上限）或 getLog', 'system.profile (with limits) or getLog'],
+    qstats: ['L1', 'serverStatus 两次', 'serverStatus twice'],
+    cmdstats: ['L1', 'serverStatus 两次', 'serverStatus twice'],
+    bigops: ['L2', 'system.profile（有上限）或 getLog', 'system.profile (with limits) or getLog', [['{history: true}', 'L3', '再对最近 seconds 秒的 oplog 做 aggregate，服务端算大小（有条数上限）', 'also aggregates the last seconds of the oplog, sizing entries on the server (with an entry limit)']]],
+    log: ['L2', 'getLog（内存里最近的日志）', 'getLog (the recent log kept in memory)'],
+    explain: ['L2', '只取计划（queryPlanner），不执行查询', 'the plan only (queryPlanner); the query is not run', [['{analyze: true}', 'L4', '真的执行一遍查询，可能全表扫描', 'runs the query, which may scan a whole collection']]],
+    explainLog: ['L2', '只取计划（queryPlanner），不执行查询', 'the plan only (queryPlanner); the query is not run', [['{analyze: true}', 'L4', '真的执行一遍查询，可能全表扫描', 'runs the query, which may scan a whole collection']]],
+    logQuery: ['L0', '只在 shell 里转换日志行，不访问数据库', 'converts the log line in the shell; no database access'],
+    planCache: ['L2', '一个集合的 $planCacheStats', '$planCacheStats on one collection'],
+    dbs: ['L2', 'listDatabases', 'listDatabases'],
+    colls: ['L3', '一个库里逐个集合 $collStats storageStats', '$collStats storageStats for each collection of a database'],
+    desc: ['L3', '$sample 抽样，读到 maxBytes 就停（服务端已经读了的撤销不了）', '$sample, stopping at maxBytes (what the server has already read cannot be undone)'],
+    bigdocs: ['L3', '$sample 抽样，读到 maxBytes 就停（服务端已经读了的撤销不了）', '$sample, stopping at maxBytes (what the server has already read cannot be undone)'],
+    frag: ['L3', '逐个集合的存储统计', 'storage stats collection by collection'],
+    cache: ['L3', '逐个集合的存储统计', 'storage stats collection by collection'],
+    idx: ['L2', '一个集合的索引、$indexStats、存储统计', 'indexes, $indexStats and storage stats of one collection'],
+    unusedIdx: ['L3', '逐个集合 $indexStats', '$indexStats collection by collection'],
+    dupIdx: ['L3', '逐个集合列出索引', 'indexes listed collection by collection'],
+    ttl: ['L3', '逐个集合列出索引，每个 TTL 索引按索引取最早的一条', 'indexes listed collection by collection, and the oldest document of each TTL index through the index'],
+    repl: ['L2', 'rs.status、oplog 第一条 / 最后一条、serverStatus 两次', 'rs.status, the first / last oplog entry, serverStatus twice'],
+    rsconf: ['L1', 'rs.conf、rs.status、getDefaultRWConcern', 'rs.conf, rs.status, getDefaultRWConcern'],
+    elections: ['L2', 'rs.status、rs.conf、serverStatus、getLog', 'rs.status, rs.conf, serverStatus, getLog',
+      [['{history: true}', 'L3', '再扫最近 hours 小时（默认 24）的 oplog，带 maxTimeMS', 'also scans the last hours (24 by default) of the oplog, with maxTimeMS'], ['{history: true, hours: 0}', 'L4', '扫整个 oplog', 'scans the whole oplog']]],
+    concern: ['L2', 'getDefaultRWConcern、rs.conf、serverStatus、$currentOp', 'getDefaultRWConcern, rs.conf, serverStatus, $currentOp'],
+    flow: ['L2', 'serverStatus 两次、getParameter、rs.status、$currentOp', 'serverStatus twice, getParameter, rs.status, $currentOp'],
+    initialSync: ['L2', 'replSetGetStatus（initialSync: 1）、serverStatus、local.temp_oplog_buffer', 'replSetGetStatus (initialSync: 1), serverStatus, local.temp_oplog_buffer'],
+    oplog: ['L2', 'oplog 的大小、第一条 / 最后一条', 'the oplog size and its first / last entry'],
+    shards: ['L3', 'config 库的元数据，所有块按分片计数（块很多时要读一遍 config.chunks）', 'config metadata, with all chunks counted per shard (reads through config.chunks when there are many)',
+      [["'db'", 'L2', '只看一个库：按索引只读这个库的块', "one database: only its chunks, through the index"]]],
+    balancer: ['L2', 'balancerStatus，config 里最近的迁移和日志（按时间，有条数上限）', 'balancerStatus, recent migrations and logs in config (by time, with a limit)']
+  };
+  // mt.cmds() 里的一格：L2，加了选项会变的写成 L2 (history L3)
+  function costCell(k) {
+    var c = COST[k];
+    if (!c) return '';
+    return c[0] + (c[3] ? ' (' + c[3].map(function (v) { return v[0].replace(/^\{|\}$/g, '').replace(/: true/g, '') + ' ' + v[1]; }).join(', ') + ')' : '');
+  }
   // mt.cmds()：按类别分组；mt.cmds('ps') 和 mt.help('ps') 一样，看一个命令的详细帮助
   var CMD_GROUPS = [
     ['run', ['check', 'status', 'engine', 'host', 'mem', 'vars', 'ps', 'cursors', 'conns', 'pool', 'users', 'locks', 'waits', 'conflicts', 'hot', 'txns', 'top', 'latency', 'builds']],
@@ -6564,11 +6634,11 @@
       var g = CMD_GROUPS[j], gi = j;
       if (gi) out.push('');
       out.push(paint(o, CYAN, '── ' + m.groups[g[0]] + ' ──'));
-      var rows = g[1].map(function (k) { return { command: sig[k][0], mysql: sig[k][1], description: m.cmdDesc[k] }; });
+      var rows = g[1].map(function (k) { return { command: sig[k][0], cost: costCell(k), mysql: sig[k][1], description: m.cmdDesc[k] }; });
       renderRows(rows, o, out, false, rows.length);
       out.pop();   // 去掉 "N rows in set"
     }
-    out.push('', m.cmdsNote, m.cmdsMore);
+    out.push('', m.costLegend, m.cmdsNote, m.cmdsMore);
     emit(out);
   }
   function cmdHelp(name) {
@@ -6591,6 +6661,13 @@
     out.push(paint(o, CYAN, m.hd.usage));
     pad(h.u, '// ');
     if (h.o.length) { out.push('', paint(o, CYAN, m.hd.opts)); pad(h.o, ''); }
+    // 开销等级：这个命令默认的，以及加了哪些选项会变
+    var cst = COST[hit];
+    if (cst) {
+      var ci = lang === 'zh' ? 1 : 2;
+      out.push('', paint(o, CYAN, m.hd.cost));
+      pad([[m.hd.costDefault, cst[0] + ' ' + m.costLv[cst[0]] + ' — ' + cst[ci]]].concat((cst[3] || []).map(function (v) { return [v[0], v[1] + ' ' + m.costLv[v[1]] + ' — ' + v[ci + 1]]; })), '');
+    }
     if (hit === 'check') {
       var th = m.ck.th, cur = cfg.checkThresholds || {};
       out.push('', paint(o, CYAN, th.head));
