@@ -346,28 +346,29 @@ mt.config({tz: '+08:00', limit: 100})        // 修改，只影响本会话
 ```
 > mt.cmds()
 ── 运行状态 ──
-+------------------------------+------------------------------------------+----------------------------------------------------------------------------------------------------------------------------------------------------------------------+
-| command                      | mysql                                    | description                                                                                                                                                          |
-+------------------------------+------------------------------------------+----------------------------------------------------------------------------------------------------------------------------------------------------------------------+
-| mt.check({quick, issues})    | mysqltuner / pt-summary                  | 一键体检：复制、oplog、缓存、连接、长操作、长事务、TTL、冗余 / 没用的索引等，每项给 OK / WARN / CRIT / UNKNOWN 和建议；quick 跳过逐个集合的检查，issues 只看有问题的 |
-| mt.status({interval})        | SHOW GLOBAL STATUS                       | 版本、角色、ops/s、连接、缓存等关键指标                                                                                                                              |
-| mt.engine({interval})        | SHOW ENGINE INNODB STATUS                | 存储引擎（WiredTiger）：缓存用量、脏数据、驱逐、检查点、读写票据、日志和磁盘读写；interval 采样秒数，0 = 启动以来累计                                                |
-| mt.host({all})               | SHOW VARIABLES LIKE 'version%'           | 机器和进程：CPU、内存、操作系统、文件句柄数、mongod 版本和编译信息、存储引擎、启动参数；all 列出全部启动参数                                                         |
-| mt.mem()                     | sys.memory_global_by_current_bytes       | 内存都花在哪：常驻内存分成 WiredTiger 缓存、缓存以外的分配、tcmalloc 留着的空闲和 tcmalloc 以外；提示内存快满、缓存设得太大、脏数据多、空闲内存没还给系统            |
-| mt.vars('pattern')           | SHOW VARIABLES                           | 运行参数（getParameter）：名字、当前值、能不能在运行时改（4.2 起）；可传关键字、通配符或正则过滤，如 mt.vars('ttl')                                                  |
-| mt.ps({secs, ns, all, sort}) | SHOW PROCESSLIST                         | 正在执行的操作；secs 最短秒数，ns 库或集合，all 含空闲连接，sort: 'desc' 运行最久的在前（默认）/ 'asc' / 'opid'                                                      |
-| mt.cursors({secs, ns})       | SHOW PROCESSLIST WHERE Command = 'Sleep' | 打开着的游标：总数、noTimeout、超时回收的；每个空闲游标的集合、空闲多久、读了多少、原始查询（4.2 起）；可传 secs、ns                                                 |
-| mt.conns()                   | PROCESSLIST GROUP BY host                | 按客户端 IP 统计连接数                                                                                                                                               |
-| mt.pool({all})               | ProxySQL stats_mysql_connection_pool     | 连出去的连接池（mongos 到各分片、成员之间），按目标主机汇总；all 再按连接池列出                                                                                      |
-| mt.users('db')               | SELECT * FROM mysql.user                 | 用户和自定义角色：每个用户的库、角色、登录方式，自定义角色的权限和被几个用户直接用到；提示没开认证、权限过大、只能用 SHA-1、没有角色的用户；可传 'db'                |
-| mt.locks({all})              | sys.innodb_lock_waits                    | 谁在等锁、锁被谁占着；all 显示所有被占用的锁                                                                                                                         |
-| mt.conflicts('ns', {quick})  | SHOW STATUS LIKE 'Innodb_row_lock%'      | 写冲突：整台每秒多少次、执行中冲突过的操作、最近有冲突的操作按集合、操作和写法分组；quick 只看前两项                                                                 |
-| mt.hot('ns', {history})      | performance_schema.data_lock_waits       | 热点：各集合每秒写入多少，这一刻同时在改同一个文档、用同一种写法的写操作；history 再读 oplog，看最近被写得最多的文档                                                 |
-| mt.txns({secs, sort})        | INFORMATION_SCHEMA.INNODB_TRX            | 未提交的事务：开了多久、空闲多久、多久后自动中止；secs 最短秒数，sort: 'desc' / 'asc'                                                                                |
-| mt.top({interval, ns})       | sys.schema_table_statistics              | 各集合读写耗时，忙的在前；interval 采样秒数，0 = 启动以来累计；ns 库或集合                                                                                           |
-| mt.latency('db', {interval}) | sys.statement_analysis                   | 读 / 写 / 命令的平均延迟（毫秒），整台和各集合；interval 采样秒数，0 = 启动以来；quick 只看整台；默认所有用户库                                                      |
-| mt.builds()                  | ALTER TABLE progress                     | 正在建的索引：哪个集合、哪个索引、在哪个阶段、进度、已经跑了多久                                                                                                     |
-+------------------------------+------------------------------------------+----------------------------------------------------------------------------------------------------------------------------------------------------------------------+
++------------------------------+--------------------------------------------------------------+----------------------------------------------------------------------------------------------------------------------------------------------------------------------+
+| command                      | mysql                                                        | description                                                                                                                                                          |
++------------------------------+--------------------------------------------------------------+----------------------------------------------------------------------------------------------------------------------------------------------------------------------+
+| mt.check({quick, issues})    | mysqltuner / pt-summary                                      | 一键体检：复制、oplog、缓存、连接、长操作、长事务、TTL、冗余 / 没用的索引等，每项给 OK / WARN / CRIT / UNKNOWN 和建议；quick 跳过逐个集合的检查，issues 只看有问题的 |
+| mt.status({interval})        | SHOW GLOBAL STATUS                                           | 版本、角色、ops/s、连接、缓存等关键指标                                                                                                                              |
+| mt.engine({interval})        | SHOW ENGINE INNODB STATUS                                    | 存储引擎（WiredTiger）：缓存用量、脏数据、驱逐、检查点、读写票据、日志和磁盘读写；interval 采样秒数，0 = 启动以来累计                                                |
+| mt.host({all})               | SHOW VARIABLES LIKE 'version%'                               | 机器和进程：CPU、内存、操作系统、文件句柄数、mongod 版本和编译信息、存储引擎、启动参数；all 列出全部启动参数                                                         |
+| mt.mem()                     | sys.memory_global_by_current_bytes                           | 内存都花在哪：常驻内存分成 WiredTiger 缓存、缓存以外的分配、tcmalloc 留着的空闲和 tcmalloc 以外；提示内存快满、缓存设得太大、脏数据多、空闲内存没还给系统            |
+| mt.vars('pattern')           | SHOW VARIABLES                                               | 运行参数（getParameter）：名字、当前值、能不能在运行时改（4.2 起）；可传关键字、通配符或正则过滤，如 mt.vars('ttl')                                                  |
+| mt.ps({secs, ns, all, sort}) | SHOW PROCESSLIST                                             | 正在执行的操作；secs 最短秒数，ns 库或集合，all 含空闲连接，sort: 'desc' 运行最久的在前（默认）/ 'asc' / 'opid'                                                      |
+| mt.cursors({secs, ns})       | SHOW PROCESSLIST WHERE Command = 'Sleep'                     | 打开着的游标：总数、noTimeout、超时回收的；每个空闲游标的集合、空闲多久、读了多少、原始查询（4.2 起）；可传 secs、ns                                                 |
+| mt.conns()                   | PROCESSLIST GROUP BY host                                    | 按客户端 IP 统计连接数                                                                                                                                               |
+| mt.pool({all})               | ProxySQL stats_mysql_connection_pool                         | 连出去的连接池（mongos 到各分片、成员之间），按目标主机汇总；all 再按连接池列出                                                                                      |
+| mt.users('db')               | SELECT * FROM mysql.user                                     | 用户和自定义角色：每个用户的库、角色、登录方式，自定义角色的权限和被几个用户直接用到；提示没开认证、权限过大、只能用 SHA-1、没有角色的用户；可传 'db'                |
+| mt.locks({all})              | sys.innodb_lock_waits                                        | 谁在等锁、锁被谁占着；all 显示所有被占用的锁                                                                                                                         |
+| mt.waits({interval, all})    | performance_schema.events_waits_summary_global_by_event_name | 各种等待放在一张表里：锁、读写票据、flow control、写冲突、应用线程驱逐 / 等缓存 / 读写盘、WiredTiger 内部的锁；各行口径不同，不相加                                  |
+| mt.conflicts('ns', {quick})  | SHOW STATUS LIKE 'Innodb_row_lock%'                          | 写冲突：整台每秒多少次、执行中冲突过的操作、最近有冲突的操作按集合、操作和写法分组；quick 只看前两项                                                                 |
+| mt.hot('ns', {history})      | performance_schema.data_lock_waits                           | 热点：各集合每秒写入多少，这一刻同时在改同一个文档、用同一种写法的写操作；history 再读 oplog，看最近被写得最多的文档                                                 |
+| mt.txns({secs, sort})        | INFORMATION_SCHEMA.INNODB_TRX                                | 未提交的事务：开了多久、空闲多久、多久后自动中止；secs 最短秒数，sort: 'desc' / 'asc'                                                                                |
+| mt.top({interval, ns})       | sys.schema_table_statistics                                  | 各集合读写耗时，忙的在前；interval 采样秒数，0 = 启动以来累计；ns 库或集合                                                                                           |
+| mt.latency('db', {interval}) | sys.statement_analysis                                       | 读 / 写 / 命令的平均延迟（毫秒），整台和各集合；interval 采样秒数，0 = 启动以来；quick 只看整台；默认所有用户库                                                      |
+| mt.builds()                  | ALTER TABLE progress                                         | 正在建的索引：哪个集合、哪个索引、在哪个阶段、进度、已经跑了多久                                                                                                     |
++------------------------------+--------------------------------------------------------------+----------------------------------------------------------------------------------------------------------------------------------------------------------------------+
 
 ── 慢查询和执行计划 ──
 +----------------------------------+------------------------------------------+----------------------------------------------------------------------------------------------------------------------------------------------------------+
@@ -1741,6 +1742,67 @@ mt.locks({all: true})   // 所有被占用的锁，包括没人排队的
 - 默认只列和排队者冲突的持有者：`IS` 和 `S` 不冲突，所以正在跑的读操作不会出现在上面。想看全部用 `{all: true}`。
 - WiredTiger 是文档级并发，普通读写之间的冲突是重试（WriteConflict），不是等锁，不会出现在这里。会等锁的多是 `fsyncLock`、建索引的开始和结束、`collMod`、`renameCollection`、`drop` 这类要排他锁的操作。
 - 4.2 的全局锁不在 `lockInfo` 里，这时从 `currentOp` 的 `waitingForLock` 补上：排队者等的是它 `locks` 里的最后一项，持有者是同一把锁上模式冲突的操作。
+
+### mt.waits()：各种等待
+
+出事时先看一眼都在等什么：锁、读写票据、flow control、写冲突、缓存、应用线程读写盘、WiredTiger 内部的锁放在一张表里。相当于 MySQL 的 `performance_schema.events_waits_summary_global_by_event_name`。执行的是两次 `db.serverStatus()`（默认间隔 1 秒）和一次 `$currentOp`。
+
+```js
+mt.waits()                 // 这 1 秒里的各种等待
+mt.waits({interval: 5})    // 采样间隔 5 秒
+mt.waits({interval: 0})    // 只取一次，启动以来的累计值
+mt.waits({all: true})      // 没有等待的行也列出来
+```
+
+| 字段 | 说明 |
+|---|---|
+| `activeOps` / `waitingForLock` / `waitingForFlowControl`（表头） | 这一刻客户端连接上在执行的操作几个；在等锁、在等 flow control 的几个（包括内部线程） |
+| `lockQueue` / `cacheUsed` / `cacheDirty`（表头） | 全局锁现在排队的读、写；缓存用了多少、脏数据占多少 |
+| `kind` / `item` | `lock`（锁的资源）、`ticket`（`read` / `write`）、`flowControl`、`writeConflict`、`cache`（`appEvict` 应用线程帮忙驱逐、`waitForCache` 等缓存、`timedOutForCache`）、`disk`（`appRead` / `appWrite` 应用线程自己读写盘）、`wtLock`（WiredTiger 内部的锁） |
+| `waits/s` | 新开始的等待次数（写冲突是重试次数），一直在等的不再算 |
+| `waitMs/s` | 所有线程等的时间合计 ÷ 秒数：1000 大约相当于一直有 1 个线程在等 |
+| `avgMs` | 平均每次等多久 |
+| `now` | 这一刻：票据用了几个 / 一共几个（7.0 起还有排队的个数），flow control 在限流时的限速 |
+
+下面这台 7.0 的缓存只给了 0.25 GB、读写票据固定 5 个，12 个程序在批量写入、6 个在按范围读：
+
+```
+> mt.waits()
+-- db.serverStatus(): locks, wiredTiger, queues, flowControl, metrics.operation; db.getSiblingDB('admin').aggregate([{$currentOp: {allUsers: true}}, {$match: {active: true}}])，间隔 1 秒采样两次，带 /s 的是每秒的量
+            activeOps: 31
+       waitingForLock: 0
+waitingForFlowControl: 0
+            lockQueue: readers 0, writers 0
+            cacheUsed: 77.4%
+           cacheDirty: 5.0%
+
++---------------+----------------+---------+----------+-------+-------+
+| kind          | item           | waits/s | waitMs/s | avgMs | now   |
++---------------+----------------+---------+----------+-------+-------+
+| lock          | Global         |       0 |        0 |       |       |
+| lock          | Database       |       0 |        0 |       |       |
+| lock          | Collection     |       0 |        0 |       |       |
+| ticket        | read           |       0 |        0 |       | 0 / 5 |
+| ticket        | write          |    44.2 |    367.9 |   8.3 | 1 / 5 |
+| flowControl   | acquire        |         |        0 |       |       |
+| writeConflict | writeConflicts |       0 |          |       |       |
+| cache         | appEvict       |   505.9 |     97.9 |  0.19 |       |
+| cache         | waitForCache   |         |    490.4 |       |       |
+| disk          | appRead        |  4635.7 |     98.8 |  0.02 |       |
+| disk          | appWrite       |   155.1 |     10.8 |  0.07 |       |
++---------------+----------------+---------+----------+-------+-------+
+11 rows in set
+注意：waitMs/s 是这段时间里所有线程等的时间加起来 ÷ 秒数，1000 大约相当于一直有 1 个线程在等；waits/s 是新开始的等待次数（一直在等的不再算），avgMs 是平均每次等多久
+注意：各行口径不同，同一个操作可能同时算在几行里（比如等锁时也在等票据），不能相加，也不说明谁是原因
+注意：细看：锁 mt.locks()，票据和缓存 mt.engine()，flow control mt.flow()，写冲突 mt.conflicts()，正在执行的操作 mt.ps()
+```
+
+没有锁等待。写入每秒有 44 次要排队等写票据，合计 368 ms/s，平均每次 8.3 ms。应用线程每秒帮忙驱逐 500 多个页面，等缓存合计 490 ms/s，大约一直有半个线程在等。读盘次数多，但每次只有 0.02 ms（多半还在操作系统的缓存里）。接下来用 `mt.engine()` 看缓存和票据，用 `mt.ps()` 看是哪些写入。
+
+- **不相加、不归因**：各行口径不同，同一个操作可能同时算在几行里（等锁时也在等票据），所以不加总，也不判断谁是原因。
+- **版本差别**：票据 7.0 起才有排队的次数和时间，之前只看得到现在用了几个；8.0 起在 `queues.execution`，`normalPriority` 和 `exempt` 两组加在一起。flow control 4.2 起才有，只在副本集上。4.4 起没等过的锁资源没有计数，`Global` / `Database` / `Collection` 这时显示 0。
+- 一直在等的线程每秒都计入 `waitMs/s`，但不算新的 `waits/s`：实测 fsyncLock 让写入排队时，`Global` 那一行是 `waits/s` 0、`waitMs/s` 约 1000 × 排队的线程数。
+- 只读 `serverStatus` 和 `$currentOp`，不读集合；只能连 mongod。
 
 ### mt.conflicts()：写冲突
 

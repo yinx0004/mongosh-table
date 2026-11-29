@@ -86,7 +86,7 @@ run('mt.cmds', function () { mt.cmds(); }, ['── 运行状态 ──', '─�
   '| mt.ps({secs, ns, all, sort}) | SHOW PROCESSLIST ', 'mt.config({showCmd: false})', "mt.help('ps') 看某个命令的详细用法"]);
 // 每个命令都有中英文的详细帮助
 var ALL_CMDS = ['host', 'latency', 'desc', 'planCache', 'check', 'ps', 'slow', 'top', 'locks', 'txns', 'repl', 'dbs', 'colls', 'frag', 'idx', 'unusedIdx', 'dupIdx', 'builds',
-  'explain', 'explainLog', 'logQuery', 'conns', 'oplog', 'status', 'cache', 'ttl', 'log', 'vars', 'engine', 'qstats', 'rsconf', 'profile', 'shards', 'balancer', 'pool', 'users', 'mem', 'cursors', 'flow', 'initialSync', 'concern', 'elections', 'conflicts', 'cmdstats', 'hot', 'bigops', 'bigdocs', 'digest'];
+  'explain', 'explainLog', 'logQuery', 'conns', 'oplog', 'status', 'cache', 'ttl', 'log', 'vars', 'engine', 'qstats', 'rsconf', 'profile', 'shards', 'balancer', 'pool', 'users', 'mem', 'cursors', 'flow', 'initialSync', 'concern', 'elections', 'conflicts', 'cmdstats', 'hot', 'bigops', 'bigdocs', 'digest', 'waits'];
 run('mt.help each command', function () {
   var bad = [];
   ['zh', 'en'].forEach(function (lang) {
@@ -99,7 +99,7 @@ run('mt.help each command', function () {
   });
   mt.config({ lang: 'zh' });
   print(bad.length ? 'bad: ' + bad.join(' ') : 'all ' + ALL_CMDS.length + ' ok');
-}, ['all 48 ok']);
+}, ['all 49 ok']);
 run('mt.help one', function () { mt.help('mt.slow()'); mt.cmds('ps'); }, ['mt.slow() — 慢查询（profiler）    MySQL: mysql.slow_log', '用法：', '选项：', '输出：', '说明：', '另见：mt.explainLog()',
   'mt.ps() — 正在执行的操作', 'opid          操作 ID']);
 run('mt.help unknown', function () { mt.help('nope'); }, ["没有叫 nope 的命令。可以看：'host'、'mem'、'vars'"]);
@@ -263,6 +263,75 @@ run('mt.locks', function () {
   } finally { db.fsyncUnlock(); }
 }, ['| HOLD ', 'fsyncLockWorker', '| WAIT ', '| mtlock.c ']);
 run('mt.locks all', function () { mt.locks({ all: true }); }, ['-- db.adminCommand({lockInfo: 1})']);
+// mt.waits：真实的（空闲时、fsyncLock 让 run.sh 的写入循环等全局锁），各种情况用 _samples / _ops 直接给两次 serverStatus 和 $currentOp
+run('mt.waits', function () {
+  var v = db.version().split('.').map(Number), v42 = v[0] > 4 || v[0] === 4 && v[1] >= 2, v70 = v[0] >= 7;
+  var out = capOut(function () { mt.waits(); });
+  print(out.indexOf('-- db.serverStatus(): locks, wiredTiger, queues, flowControl, metrics.operation; ' + "db.getSiblingDB('admin').aggregate([{$currentOp: {allUsers: true}}, {$match: {active: true}}])，间隔 1 秒采样两次") === 0 ? 'ok cmd' : out);
+  print(/\n *activeOps: \d+\n *waitingForLock: \d+\n/.test(out) && /\n *lockQueue: readers \d+, writers \d+\n/.test(out) && /\n *cacheUsed: \d+\.\d%\n/.test(out) &&
+    /waitingForFlowControl: \d+/.test(out) === v42 ? 'ok head' : out);
+  print(/\| lock +\| Global +\| +[\d.]+ \| +[\d.]+ \|/.test(out) && /\| lock +\| Database +\|/.test(out) && /\| lock +\| Collection +\|/.test(out) &&
+    /\| ticket +\| read +\|.*\| +\d+ \/ \d+ +\|/.test(out) && /\| ticket +\| write +\|/.test(out) && /\| writeConflict \| writeConflicts +\|/.test(out) &&
+    /\| cache +\| appEvict +\|/.test(out) && /\| cache +\| waitForCache +\|/.test(out) && /\| disk +\| appRead +\|/.test(out) && /\| flowControl +\| acquire +\|/.test(out) === v42 ? 'ok rows' : out);
+  print(out.indexOf('注意：waitMs/s 是这段时间里所有线程等的时间加起来 ÷ 秒数') >= 0 && out.indexOf('注意：各行口径不同') >= 0 && out.indexOf('注意：细看：锁 mt.locks()') >= 0 &&
+    (out.indexOf('注意：7.0 之前没有票据排队的次数和时间') >= 0) === !v70 ? 'ok notes' : out);
+  var tot = capOut(function () { mt.waits({ interval: 0, showCmd: false }); });
+  print(/\| kind +\| item +\| waits +\| waitMs +\|/.test(tot) && tot.indexOf('注意：{interval: 0}：上面是启动以来的累计值') >= 0 && tot.indexOf('waitMs/s 是') < 0 ? 'ok totals' : tot);
+  // run.sh 的写入循环每 200 ms 写一次 mtlock.c：fsyncLock 期间它在等全局锁，一直在等的线程每秒约 1000 ms
+  db.fsyncLock();
+  var lk;
+  try {
+    for (var i = 0; i < 40 && !db.currentOp({ waitingForLock: true, ns: 'mtlock.c' }).inprog.length; i++) sleep(250);
+    lk = capOut(function () { mt.waits({ showCmd: false }); });
+  } finally { db.fsyncUnlock(); }
+  var gm = /\| lock +\| Global +\| +[\d.]+ \| +([\d.]+) \|/.exec(lk);
+  print(/\n *waitingForLock: [1-9]\d*\n/.test(lk) && /lockQueue: readers \d+, writers [1-9]\d*/.test(lk) && gm && Number(gm[1]) >= 500 ? 'ok lock wait' : lk);
+}, ['ok cmd', 'ok head', 'ok rows', 'ok notes', 'ok totals', 'ok lock wait']);
+run('mt.waits injected', function () {
+  var t0 = new Date(), ss = function (k, x) {
+    var d = { host: 'h:1', pid: 1, uptime: 100 + k, localTime: new Date(t0.getTime() + k * 1000), globalLock: { currentQueue: { readers: 1, writers: 3 } },
+      metrics: { operation: { writeConflicts: 5 + 20 * k } }, locks: { Global: { acquireWaitCount: { w: 10 + 20 * k, W: 2 * k }, timeAcquiringMicros: { w: 1e6 + 2e6 * k, W: 5e5 * k } },
+        Mutex: { acquireCount: { r: 50 } }, oplog: { acquireWaitCount: { w: 3 }, timeAcquiringMicros: { w: 900 } } },
+      flowControl: { isLagged: true, targetRateLimit: 300, timeAcquiringMicros: 4e5 * k },
+      wiredTiger: { cache: { 'maximum bytes configured': 1000, 'bytes currently in the cache': 960, 'tracked dirty bytes in the cache': 250, 'pages evicted by application threads': 300 * k,
+        'operations timed out waiting for space in cache': 2 * k, 'application threads page read from disk to cache count': 1000 * k, 'application threads page read from disk to cache time (usecs)': 5e4 * k },
+        'thread-yield': { 'application thread time evicting (usecs)': 1.5e5 * k, 'application thread time waiting for cache (usecs)': 9e5 * k },
+        lock: { 'schema lock application thread wait time (usecs)': 2e4 * k, 'dhandle lock application thread time waiting (usecs)': 0 },
+        concurrentTransactions: { write: { out: 5, available: 0, totalTickets: 5, addedToQueue: 100 + 50 * k, totalTimeQueuedMicros: 2e6 * k, queueLength: 7 },
+          read: { out: 1, available: 4, totalTickets: 5, addedToQueue: 0, totalTimeQueuedMicros: 0, queueLength: 0 } } } };
+    return x ? x(d) : d;
+  };
+  var ops = [{ client: '10.0.0.1:5000', waitingForLock: true, command: { insert: 'c' } }, { client: '10.0.0.2:5000', waitingForFlowControl: true, command: { update: 'c' } }, { desc: 'ReplWriterWorker', waitingForLock: true }];
+  var cols = ['kind', 'item', 'waits/s', 'waitMs/s', 'avgMs', 'now'];
+  var out = capOut(function () { mt.waits({ showCmd: false, table: true, cols: cols, _samples: [ss(0), ss(1)], _ops: ops }); });
+  print(/(^|\n) *activeOps: 2\n *waitingForLock: 2\n *waitingForFlowControl: 1\n *lockQueue: readers 1, writers 3\n *cacheUsed: 96\.0%\n *cacheDirty: 25\.0%\n/.test(out) ? 'ok head' : out);
+  print(/\| lock +\| Global +\| +22 \| +2500 \| 113\.6 \| +\|/.test(out) && /\| lock +\| Database +\| +0 \| +0 \| +\| +\|/.test(out) && !/\| (Mutex|oplog) /.test(out) ? 'ok locks' : out);
+  print(/\| ticket +\| write +\| +50 \| +2000 \| +40 \| 5 \/ 5, queue 7 +\|/.test(out) && /\| ticket +\| read +\| +0 \| +0 \| +\| 1 \/ 5 +\|/.test(out) ? 'ok tickets' : out);
+  print(/\| flowControl +\| acquire +\| +\| +400 \| +\| isLagged, 300\/s +\|/.test(out) && /\| writeConflict \| writeConflicts +\| +20 \| +\|/.test(out) ? 'ok flow conflicts' : out);
+  print(/\| cache +\| appEvict +\| +300 \| +150 \| +0\.5 \|/.test(out) && /\| cache +\| waitForCache +\| +\| +900 \|/.test(out) && /\| cache +\| timedOutForCache +\| +2 \|/.test(out) &&
+    /\| disk +\| appRead +\| +1000 \| +50 \| +0\.05 \|/.test(out) && !/appWrite/.test(out) && /\| wtLock +\| schema +\| +\| +20 \|/.test(out) && !/dhandle/.test(out) ? 'ok cache disk' : out);
+  print(['注意：write 票据现在全用完了', '注意：flow control 正在限流（isLagged）', '注意：缓存用了 96.0%', '注意：脏数据占缓存的 25.0%', '注意：有操作等缓存空间等到了超时'].every(function (x) { return out.indexOf(x) >= 0; }) &&
+    out.indexOf('7.0 之前没有票据') < 0 ? 'ok notes' : out);
+  // 8.0：票据在 queues.execution，normalPriority 和 exempt 相加；驱逐的时间在 cache 里，页数是尝试 - 失败
+  var v8 = function (k) {
+    return ss(k, function (d) {
+      delete d.wiredTiger.concurrentTransactions; delete d.wiredTiger['thread-yield']['application thread time evicting (usecs)']; delete d.wiredTiger.cache['pages evicted by application threads'];
+      var grp = function (n, us, ql) { return { addedToQueue: n * k, totalTimeQueuedMicros: us * k, queueLength: ql }; };
+      d.queues = { execution: { write: { out: 3, available: 7, totalTickets: 10, normalPriority: grp(10, 1e5, 2), exempt: grp(5, 5e4, 1) }, read: { out: 0, available: 10, totalTickets: 10, normalPriority: grp(0, 0, 0), exempt: grp(0, 0, 0) } } };
+      Object.assign(d.wiredTiger.cache, { 'application thread time evicting (usecs)': 8e4 * k, 'page evict attempts by application threads': 100 * k, 'page evict failures by application threads': 20 * k });
+      return d;
+    });
+  };
+  var e8 = capOut(function () { mt.waits({ showCmd: false, table: true, cols: cols, _samples: [v8(0), v8(1)], _ops: [] }); });
+  print(/\| ticket +\| write +\| +15 \| +150 \| +10 \| 3 \/ 10, queue 3 \|/.test(e8) && /\| cache +\| appEvict +\| +80 \| +80 \| +1 \|/.test(e8) && e8.indexOf('票据现在全用完了') < 0 ? 'ok 8.0' : e8);
+  // 7.0 之前：票据只有现在用了几个；没有 flow control（4.2 之前）
+  var old = function (k) { return ss(k, function (d) { d.wiredTiger.concurrentTransactions = { write: { out: 2, available: 126, totalTickets: 128 }, read: { out: 0, available: 128, totalTickets: 128 } }; delete d.flowControl; return d; }); };
+  var eo = capOut(function () { mt.waits({ showCmd: false, table: true, cols: cols, _samples: [old(0), old(1)], _ops: ops }); });
+  print(/\| ticket +\| write +\| +\| +\| +\| 2 \/ 128 \|/.test(eo) && !/flowControl|waitingForFlowControl/.test(eo) && eo.indexOf('注意：7.0 之前没有票据排队的次数和时间') >= 0 ? 'ok old' : eo);
+  // 只取一次：累计值，没有 /s
+  var tot = capOut(function () { mt.waits({ showCmd: false, table: true, _samples: [ss(1)], _ops: [] }); });
+  print(/\| kind +\| item +\| waits \| waitMs \| avgMs \| now/.test(tot) && /\| lock +\| Global +\| +32 \| +3500 \| 109\.4 \|/.test(tot) && /\| lock +\| oplog +\| +3 \| +1 \|/.test(tot) ? 'ok totals' : tot);
+}, ['ok head', 'ok locks', 'ok tickets', 'ok flow conflicts', 'ok cache disk', 'ok notes', 'ok 8.0', 'ok old', 'ok totals']);
 // mt.txns：4.0 起才有事务；开一个不提交的事务
 var TXN = (function () { var v = db.version().split('.'); return Number(v[0]) >= 4; })();
 if (TXN) {
