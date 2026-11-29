@@ -86,7 +86,7 @@ run('mt.cmds', function () { mt.cmds(); }, ['── 运行状态 ──', '─�
   '| mt.ps({secs, ns, all, sort}) | SHOW PROCESSLIST ', 'mt.config({showCmd: false})', "mt.help('ps') 看某个命令的详细用法"]);
 // 每个命令都有中英文的详细帮助
 var ALL_CMDS = ['host', 'latency', 'desc', 'planCache', 'check', 'ps', 'slow', 'top', 'locks', 'txns', 'repl', 'dbs', 'colls', 'frag', 'idx', 'unusedIdx', 'dupIdx', 'builds',
-  'explain', 'explainLog', 'logQuery', 'conns', 'oplog', 'status', 'cache', 'ttl', 'log', 'vars', 'engine', 'qstats', 'rsconf', 'profile', 'shards', 'balancer', 'pool', 'users', 'mem', 'cursors', 'flow', 'initialSync', 'concern', 'elections', 'conflicts', 'cmdstats', 'hot', 'bigops', 'bigdocs'];
+  'explain', 'explainLog', 'logQuery', 'conns', 'oplog', 'status', 'cache', 'ttl', 'log', 'vars', 'engine', 'qstats', 'rsconf', 'profile', 'shards', 'balancer', 'pool', 'users', 'mem', 'cursors', 'flow', 'initialSync', 'concern', 'elections', 'conflicts', 'cmdstats', 'hot', 'bigops', 'bigdocs', 'digest'];
 run('mt.help each command', function () {
   var bad = [];
   ['zh', 'en'].forEach(function (lang) {
@@ -99,7 +99,7 @@ run('mt.help each command', function () {
   });
   mt.config({ lang: 'zh' });
   print(bad.length ? 'bad: ' + bad.join(' ') : 'all ' + ALL_CMDS.length + ' ok');
-}, ['all 47 ok']);
+}, ['all 48 ok']);
 run('mt.help one', function () { mt.help('mt.slow()'); mt.cmds('ps'); }, ['mt.slow() — 慢查询（profiler）    MySQL: mysql.slow_log', '用法：', '选项：', '输出：', '说明：', '另见：mt.explainLog()',
   'mt.ps() — 正在执行的操作', 'opid          操作 ID']);
 run('mt.help unknown', function () { mt.help('nope'); }, ["没有叫 nope 的命令。可以看：'host'、'mem'、'vars'"]);
@@ -209,7 +209,7 @@ var V44 = (function () { var v = db.version().split('.').map(Number); return v[0
 tdb.orders.find({ 'customer.name': 'Zed' }).toArray();
 // 4.4 起日志是 JSON，之前是文本，两种都能 explain
 run('mt.explainLog log row', function () { mt.log(/Zed/, { n: 1, cols: '#,msg' }); mt.explainLog(1); },
-  // 4.2 及之前 getLog 每行只留前 512 个字符，行尾的耗时可能被截掉
+  // 4.4 之前 getLog 每行只留前 512 个字符（4.2 是 1024 个），行尾的耗时可能被截掉
   ['| 1 | ', '慢日志里记录的执行情况', 'planSummary: IXSCAN', "-- db.getSiblingDB('mtest').runCommand({explain: {find: orders, filter: {customer.name: Zed}", 'IXSCAN']
     .concat(V44 ? ['durationMillis: '] : []));
 run('mt.slow ms filter', function () { mt.slow('mtprof', { ms: 100000000 }); }, ['.find({millis: {$gte: 100000000}})', 'Empty set']);
@@ -786,6 +786,77 @@ run('mt.bigops history', function () {
   else print(out.indexOf('4.4 起才能在服务端算 oplog 条目的大小') >= 0 ? 'ok oplog sizes' : out);
   bd.dropDatabase();
 }, ['ok oplog sizes']);
+// mt.digest：profiler / 慢日志里最近的记录按集合 + 操作 + 写法汇总（真实的，库名带随机数）；耗时、错误、计划、sampleRate 用 _recs / _lines 直接给记录
+run('mt.digest profile', function () {
+  var dn = 'mtdg' + Math.floor(Math.random() * 1000), dd = db.getSiblingDB(dn), docs = [];
+  for (var i = 0; i < 50; i++) docs.push({ _id: i, a: i, b: 'x' + i, s: i % 2, n: i });
+  dd.c.insertMany(docs); dd.c.createIndex({ a: 1 });
+  dd.runCommand({ profile: 1, slowms: 0 });
+  for (var j = 0; j < 6; j++) dd.c.find({ a: j }).toArray();
+  for (var k = 0; k < 3; k++) dd.c.find({ b: 'x' + k }).toArray();
+  dd.c.find({ s: 1 }).sort({ n: -1 }).toArray();
+  dd.c.find({}).batchSize(10).toArray();                                   // find + getMore
+  for (var u = 0; u < 4; u++) dd.c.updateOne({ _id: u }, { $set: { z: u } });
+  dd.c.aggregate([{ $match: { a: { $gte: 10 } } }, { $group: { _id: '$s', n: { $sum: 1 } } }]).toArray();
+  dd.runCommand({ profile: 0, slowms: 100 });
+  var cols = ['op', 'shape', 'sort', 'stages', 'count', 'getMores', 'avgDocs', 'avgReturned', 'docsPerReturned', 'plan'], o = { table: true, cols: cols };
+  var out = capOut(function () { mt.digest(dn, o); });
+  print(out.indexOf('-- each db: system.profile.find().sort({$natural: -1}).limit(...)') === 0 && /\n *records: \d+\n +groups: \d+\n *totalMs: \d+\n/.test(out) &&
+    out.indexOf('── 最近 60 分钟记下来的操作，按集合、操作和写法汇总 ──') >= 0 ? 'ok head' : out);
+  print(/\| find +\| \{a: \?\} +\| +\| +\| +6 \| +\| +1 \| +1 \| +1 \| IXSCAN \{ a: 1 \} +\|/.test(out) ? 'ok index' : out);
+  print(/\| find +\| \{b: \?\} +\| +\| +\| +3 \| +\| +50 \| +1 \| +50 \| COLLSCAN +\|/.test(out) ? 'ok collscan' : out);
+  print(/\| find +\| \{s: \?\} +\| \{n: -1\} \| +\| +1 \|/.test(out) && /\| aggregate \| \{a: \{\$gte: \?\}\} \| +\| \$match, \$group \| +1 \|/.test(out) ? 'ok sort stages' : out);
+  print(/\| find +\| \{\} +\| +\| +\| +\d+ \| +[1-9]\d* \|/.test(out) && /\| update +\| \{_id: \?\} +\| +\| +\| +4 \| +\| +1 \|/.test(out) ? 'ok getMore update' : out);
+  print(out.indexOf('注意：来源：profiler（' + dn + ' (level 0, slowms 100)') >= 0 && out.indexOf('注意：只统计 profiler / 慢日志记下来的操作：慢于 slowms（现在是 100 毫秒）的') >= 0 ? 'ok notes' : out);
+  var up = capOut(function () { mt.digest(dn, { op: 'update', showCmd: false, table: true, cols: ['op', 'count'] }); });
+  print(/(^|\n) *records: 4\n +groups: 1\n/.test(up) && /\| update \| +4 \|/.test(up) && !/\| find/.test(up) ? 'ok op' : up);
+  var bc = capOut(function () { mt.digest(dn, { sort: 'count', showCmd: false, table: true, cols: ['op', 'shape', 'count'], limit: 1 }); });
+  print(/\| op +\| shape +\| count \|\n\+[-+]+\n\| find \| \{a: \?\} \| +6 \|/.test(bc) ? 'ok sort' : bc);
+  var bad = capOut(function () { try { mt.digest({ sort: 'ms' }); } catch (e) { print(e.message); } });
+  print(bad.indexOf("sort 可以是 'totalMs'（默认，合计耗时最多的在前）") >= 0 ? 'ok bad sort' : bad);
+  if (hideOk) {   // 4.4 起是 JSON 日志，不截断
+    // 上面开 profiler 时 slowms 是 0，那 6 条也进了慢日志，加上这 2 条
+    dd.runCommand({ profile: 0, slowms: 0 }); dd.c.find({ a: 7 }).toArray(); dd.c.find({ a: 8 }).toArray(); dd.runCommand({ profile: 0, slowms: 100 });
+    var lg = capOut(function () { mt.digest(dn + '.c', { source: 'log', showCmd: false, table: true, cols: cols }); });
+    print(/\| find +\| \{a: \?\} +\| +\| +\| +8 \| +\| +1 \| +1 \| +1 \| IXSCAN \{ a: 1 \} +\|/.test(lg) && lg.indexOf('注意：来源：慢日志') >= 0 ? 'ok log' : lg);
+  } else {        // 4.4 之前 getLog 截断长的行（3.6、4.0 是 512 个字符，4.2 是 1024 个），截断的行单独计数
+    var big = []; for (var v = 0; v < 300; v++) big.push('value' + v);
+    dd.runCommand({ profile: 0, slowms: 0 }); dd.c.find({ b: { $in: big } }).toArray(); dd.runCommand({ profile: 0, slowms: 100 });
+    var lt = capOut(function () { mt.digest(dn + '.c', { source: 'log', showCmd: false }); });
+    print(/注意：[1-9]\d* 行慢日志被 getLog 截断了（4\.4 之前每行只留前 512 个字符，4\.2 是 1024 个/.test(lt) ? 'ok log' : lt);
+  }
+  dd.dropDatabase();
+}, ['ok head', 'ok index', 'ok collscan', 'ok sort stages', 'ok getMore update', 'ok notes', 'ok op', 'ok sort', 'ok bad sort', 'ok log']);
+run('mt.digest injected', function () {
+  var now = new Date(), rec = function (ms, cmd, extra) {
+    return Object.assign({ ts: now, ns: 'shop.o', op: 'query', command: cmd, millis: ms, keysExamined: 1, docsExamined: 10, nreturned: 2, planSummary: 'IXSCAN { st: 1 }', appName: 'web' }, extra || {});
+  };
+  var recs = [];
+  for (var i = 1; i <= 20; i++) recs.push(rec(i, { find: 'o', filter: { st: 'x' + i } }, i > 15 ? { planSummary: 'COLLSCAN' } : {}));
+  recs.push(rec(5, { getMore: 1, collection: 'o' }, { op: 'getmore', originatingCommand: { find: 'o', filter: { st: 'y' } } }));
+  recs.push(rec(5, { getMore: 2, collection: 'o' }, { op: 'getmore', originatingCommand: { find: 'o', filter: { st: 'y' } } }));
+  recs.push(rec(50, { find: 'o', filter: { st: 'z' }, sort: { t: -1 } }));
+  recs.push(rec(30, { q: { _id: 1 }, u: { $set: { a: 1 } } }, { op: 'update', nreturned: null, writeConflicts: 3, ok: 0, errName: 'WriteConflict', errMsg: 'x', planSummary: 'IDHACK' }));
+  recs.push(rec(99, { find: 'system.profile', filter: {} }, { ns: 'shop.system.profile' }));
+  var cols = ['op', 'shape', 'sort', 'count', 'getMores', 'share%', 'totalMs', 'avgMs', 'p95Ms', 'maxMs', 'avgDocs', 'avgReturned', 'docsPerReturned', 'writeConflicts', 'errors', 'plan'];
+  var out = capOut(function () { mt.digest({ showCmd: false, table: true, cols: cols, _recs: recs, _prof: { slowms: 100, sampleRate: 0.5 } }); });
+  print(/(^|\n) *records: 24\n +groups: 3\n *totalMs: 300\n/.test(out) ? 'ok head' : out);
+  print(/\| find +\| \{st: \?\} +\| +\| +22 \| +2 \| +73\.3 \| +220 \| +10 \| +19 \| +20 \| +10 \| +2 \| +5 \| +\| +\| IXSCAN \{ st: 1 \}, COLLSCAN \|/.test(out) ? 'ok find' : out);
+  print(/\| find +\| \{st: \?\} +\| \{t: -1\} \| +1 \| +\| +16\.7 \| +50 \|/.test(out) && /\| update \| \{_id: \?\} +\| +\| +1 \| +\| +10 \| +30 \| .*\| +3 \| WriteConflict 1 \| IDHACK +\|/.test(out) ? 'ok sort update' : out);
+  print(/^\| find +\| \{st: \?\} +\| +\| +22 \|/.test(out.split('\n').filter(function (l) { return /^\| (find|update)/.test(l); })[0]) && !/system\.profile/.test(out) ? 'ok order' : out);
+  print(out.indexOf('注意：有的写法用了不止一个计划') >= 0 && out.indexOf('慢于 slowms（现在是 100 毫秒）的') >= 0 && out.indexOf('注意：sampleRate 是 0.5：慢操作只记了大约这个比例') >= 0 ? 'ok notes' : out);
+  var t0 = now.toISOString().replace('Z', '+0000'), pre = t0 + ' I COMMAND  [conn9] command shop.o appName: "web" command: find { find: "o", filter: { st: "q" }, $db: "shop" } ';
+  var lines = [pre + 'planSummary: COLLSCAN keysExamined:0 docsExamined:100 cursorExhausted:1 numYields:0 nreturned:1 reslen:200 locks:{} protocol:op_msg 40ms',
+    (pre + 'planSummary: COLLSCAN keysExamined:0 docsExamined:100 locks:{ Global: { acquireCount: { r: 1 } } } ' + new Array(400).join('x')).slice(0, 511),
+    JSON.stringify({ t: { $date: now.toISOString() }, s: 'I', c: 'COMMAND', id: 51803, ctx: 'conn9', msg: 'Slow query', attr: { type: 'command', ns: 'shop.o', appName: 'web',
+      command: { find: 'o', filter: { st: 'r' }, $db: 'shop' }, planSummary: 'COLLSCAN', keysExamined: 0, docsExamined: 100, nreturned: 1, reslen: 200, durationMillis: 60 } }),
+    t0 + ' I NETWORK  [conn9] end connection 127.0.0.1:5000'];
+  var lg = capOut(function () { mt.digest({ showCmd: false, table: true, cols: ['op', 'shape', 'count', 'totalMs', 'avgDocs', 'docsPerReturned', 'plan', 'app'], _lines: lines }); });
+  print(/\| find \| \{st: \?\} \| +2 \| +100 \| +100 \| +100 \| COLLSCAN \| web \|/.test(lg) && /(^|\n) *records: 2\n/.test(lg) ? 'ok log rows' : lg);
+  print(lg.indexOf('注意：1 行慢日志被 getLog 截断了') >= 0 && lg.indexOf('慢于 slowms（现在是 ? 毫秒）的') >= 0 ? 'ok log notes' : lg);
+  var none = capOut(function () { mt.digest({ showCmd: false, _recs: [] }); });
+  print(none.indexOf('最近 60 分钟没有记下来的操作') >= 0 ? 'ok none' : none);
+}, ['ok head', 'ok find', 'ok sort update', 'ok order', 'ok notes', 'ok log rows', 'ok log notes', 'ok none']);
 // mt.rsconf：测试用的单节点副本集，一个成员、一票：没有可选的列，也没有提示
 run('mt.rsconf', function () { mt.rsconf(); }, [
   '-- rs.conf(); rs.status(); db.adminCommand({getDefaultRWConcern: 1})', 'set: rs0', 'version: ', 'protocolVersion: 1', 'chainingAllowed: true',
