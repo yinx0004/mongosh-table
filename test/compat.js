@@ -83,7 +83,8 @@ run('config', function () { mt.config(); }, ['"limit":50']);
 run('help', function () { mt.help(); }, ['mt.csv(x, ...)', '  选项（每次调用时传', "tz ('UTC')", 'limit (50)', 'showCmd (true)', "mt.help('ps')", '显示约定：']);
 // ── DBA 命令 ──
 run('mt.cmds', function () { mt.cmds(); }, ['── 运行状态 ──', '── 慢查询和执行计划 ──', '── 存储和索引 ──', '── 复制 ──',
-  '| mt.ps({secs, ns, all, sort}) | SHOW PROCESSLIST ', 'mt.config({showCmd: false})', "mt.help('ps') 看某个命令的详细用法"]);
+  '| mt.ps({secs, ns, all, sort}) | L2              | SHOW PROCESSLIST ', '| mt.hot(\'ns\', {history})      | L2 (history L3) |', '| mt.explain(cursor)               | L2 (analyze L4) |',
+  '| mt.logQuery(n | line)            | L0              |', 'cost 是开销等级（静态的，按命令执行的东西定）：L0 纯客户端处理', 'mt.config({showCmd: false})', "mt.help('ps') 看某个命令的详细用法"]);
 // 每个命令都有中英文的详细帮助
 var ALL_CMDS = ['host', 'latency', 'desc', 'planCache', 'check', 'ps', 'slow', 'top', 'locks', 'txns', 'repl', 'dbs', 'colls', 'frag', 'idx', 'unusedIdx', 'dupIdx', 'builds',
   'explain', 'explainLog', 'logQuery', 'conns', 'oplog', 'status', 'cache', 'ttl', 'log', 'vars', 'engine', 'qstats', 'rsconf', 'profile', 'shards', 'balancer', 'pool', 'users', 'mem', 'cursors', 'flow', 'initialSync', 'concern', 'elections', 'conflicts', 'cmdstats', 'hot', 'bigops', 'bigdocs', 'digest', 'waits'];
@@ -94,13 +95,17 @@ run('mt.help each command', function () {
     ALL_CMDS.forEach(function (k) {
       var o = capOut(function () { mt.help(k); });
       if (o.indexOf('mt.' + k + '() — ') !== 0 || o.indexOf('MySQL: ') < 0 || !/(用法：|Usage:)\n  mt\./.test(o)) bad.push(lang + ':' + k);
+      // 每个命令都有开销等级：默认的一行，加了选项会变的再各一行
+      if (!/\n(开销：|Cost:)\n  (默认|default) +L[0-4] \S.* — \S/.test(o)) bad.push(lang + ':' + k + ' cost');
       if (typeof mt[k] !== 'function') bad.push('no mt.' + k);
     });
   });
   mt.config({ lang: 'zh' });
   print(bad.length ? 'bad: ' + bad.join(' ') : 'all ' + ALL_CMDS.length + ' ok');
 }, ['all 49 ok']);
-run('mt.help one', function () { mt.help('mt.slow()'); mt.cmds('ps'); }, ['mt.slow() — 慢查询（profiler）    MySQL: mysql.slow_log', '用法：', '选项：', '输出：', '说明：', '另见：mt.explainLog()',
+run('mt.help one', function () { mt.help('mt.slow()'); mt.cmds('ps'); mt.help('elections'); }, ['mt.slow() — 慢查询（profiler）    MySQL: mysql.slow_log', '用法：', '选项：', '输出：', '说明：', '另见：mt.explainLog()',
+  '开销：\n  默认  L2 有界的诊断读取 — 读 system.profile，读够 limit 条就停\n',
+  '  默认                       L2 有界的诊断读取 — rs.status、rs.conf、serverStatus、getLog\n  {history: true}            L3 开销较高，有上限 — 再扫最近 hours 小时（默认 24）的 oplog，带 maxTimeMS\n  {history: true, hours: 0}  L4 可能大范围扫描 — 扫整个 oplog\n',
   'mt.ps() — 正在执行的操作', 'opid          操作 ID']);
 run('mt.help unknown', function () { mt.help('nope'); }, ["没有叫 nope 的命令。可以看：'host'、'mem'、'vars'"]);
 run('mt.ps', function () { mt.ps(); }, ["-- db.getSiblingDB('admin').aggregate([{$currentOp: {allUsers: true}}, {$match: {active: true}}, {$sort: {secs_running: -1}}, {$limit: 21}])，去掉 $currentOp 自己、内部线程和驱动心跳的长轮询"]);

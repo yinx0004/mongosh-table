@@ -346,78 +346,79 @@ mt.config({tz: '+08:00', limit: 100})        // 修改，只影响本会话
 ```
 > mt.cmds()
 ── 运行状态 ──
-+------------------------------+--------------------------------------------------------------+----------------------------------------------------------------------------------------------------------------------------------------------------------------------+
-| command                      | mysql                                                        | description                                                                                                                                                          |
-+------------------------------+--------------------------------------------------------------+----------------------------------------------------------------------------------------------------------------------------------------------------------------------+
-| mt.check({quick, issues})    | mysqltuner / pt-summary                                      | 一键体检：复制、oplog、缓存、连接、长操作、长事务、TTL、冗余 / 没用的索引等，每项给 OK / WARN / CRIT / UNKNOWN 和建议；quick 跳过逐个集合的检查，issues 只看有问题的 |
-| mt.status({interval})        | SHOW GLOBAL STATUS                                           | 版本、角色、ops/s、连接、缓存等关键指标                                                                                                                              |
-| mt.engine({interval})        | SHOW ENGINE INNODB STATUS                                    | 存储引擎（WiredTiger）：缓存用量、脏数据、驱逐、检查点、读写票据、日志和磁盘读写；interval 采样秒数，0 = 启动以来累计                                                |
-| mt.host({all})               | SHOW VARIABLES LIKE 'version%'                               | 机器和进程：CPU、内存、操作系统、文件句柄数、mongod 版本和编译信息、存储引擎、启动参数；all 列出全部启动参数                                                         |
-| mt.mem()                     | sys.memory_global_by_current_bytes                           | 内存都花在哪：常驻内存分成 WiredTiger 缓存、缓存以外的分配、tcmalloc 留着的空闲和 tcmalloc 以外；提示内存快满、缓存设得太大、脏数据多、空闲内存没还给系统            |
-| mt.vars('pattern')           | SHOW VARIABLES                                               | 运行参数（getParameter）：名字、当前值、能不能在运行时改（4.2 起）；可传关键字、通配符或正则过滤，如 mt.vars('ttl')                                                  |
-| mt.ps({secs, ns, all, sort}) | SHOW PROCESSLIST                                             | 正在执行的操作；secs 最短秒数，ns 库或集合，all 含空闲连接，sort: 'desc' 运行最久的在前（默认）/ 'asc' / 'opid'                                                      |
-| mt.cursors({secs, ns})       | SHOW PROCESSLIST WHERE Command = 'Sleep'                     | 打开着的游标：总数、noTimeout、超时回收的；每个空闲游标的集合、空闲多久、读了多少、原始查询（4.2 起）；可传 secs、ns                                                 |
-| mt.conns()                   | PROCESSLIST GROUP BY host                                    | 按客户端 IP 统计连接数                                                                                                                                               |
-| mt.pool({all})               | ProxySQL stats_mysql_connection_pool                         | 连出去的连接池（mongos 到各分片、成员之间），按目标主机汇总；all 再按连接池列出                                                                                      |
-| mt.users('db')               | SELECT * FROM mysql.user                                     | 用户和自定义角色：每个用户的库、角色、登录方式，自定义角色的权限和被几个用户直接用到；提示没开认证、权限过大、只能用 SHA-1、没有角色的用户；可传 'db'                |
-| mt.locks({all})              | sys.innodb_lock_waits                                        | 谁在等锁、锁被谁占着；all 显示所有被占用的锁                                                                                                                         |
-| mt.waits({interval, all})    | performance_schema.events_waits_summary_global_by_event_name | 各种等待放在一张表里：锁、读写票据、flow control、写冲突、应用线程驱逐 / 等缓存 / 读写盘、WiredTiger 内部的锁；各行口径不同，不相加                                  |
-| mt.conflicts('ns', {quick})  | SHOW STATUS LIKE 'Innodb_row_lock%'                          | 写冲突：整台每秒多少次、执行中冲突过的操作、最近有冲突的操作按集合、操作和写法分组；quick 只看前两项                                                                 |
-| mt.hot('ns', {history})      | performance_schema.data_lock_waits                           | 热点：各集合每秒写入多少，这一刻同时在改同一个文档、用同一种写法的写操作；history 再读 oplog，看最近被写得最多的文档                                                 |
-| mt.txns({secs, sort})        | INFORMATION_SCHEMA.INNODB_TRX                                | 未提交的事务：开了多久、空闲多久、多久后自动中止；secs 最短秒数，sort: 'desc' / 'asc'                                                                                |
-| mt.top({interval, ns})       | sys.schema_table_statistics                                  | 各集合读写耗时，忙的在前；interval 采样秒数，0 = 启动以来累计；ns 库或集合                                                                                           |
-| mt.latency('db', {interval}) | sys.statement_analysis                                       | 读 / 写 / 命令的平均延迟（毫秒），整台和各集合；interval 采样秒数，0 = 启动以来；quick 只看整台；默认所有用户库                                                      |
-| mt.builds()                  | ALTER TABLE progress                                         | 正在建的索引：哪个集合、哪个索引、在哪个阶段、进度、已经跑了多久                                                                                                     |
-+------------------------------+--------------------------------------------------------------+----------------------------------------------------------------------------------------------------------------------------------------------------------------------+
++------------------------------+-----------------+--------------------------------------------------------------+----------------------------------------------------------------------------------------------------------------------------------------------------------------------+
+| command                      | cost            | mysql                                                        | description                                                                                                                                                          |
++------------------------------+-----------------+--------------------------------------------------------------+----------------------------------------------------------------------------------------------------------------------------------------------------------------------+
+| mt.check({quick, issues})    | L3 (quick L2)   | mysqltuner / pt-summary                                      | 一键体检：复制、oplog、缓存、连接、长操作、长事务、TTL、冗余 / 没用的索引等，每项给 OK / WARN / CRIT / UNKNOWN 和建议；quick 跳过逐个集合的检查，issues 只看有问题的 |
+| mt.status({interval})        | L1              | SHOW GLOBAL STATUS                                           | 版本、角色、ops/s、连接、缓存等关键指标                                                                                                                              |
+| mt.engine({interval})        | L1              | SHOW ENGINE INNODB STATUS                                    | 存储引擎（WiredTiger）：缓存用量、脏数据、驱逐、检查点、读写票据、日志和磁盘读写；interval 采样秒数，0 = 启动以来累计                                                |
+| mt.host({all})               | L1              | SHOW VARIABLES LIKE 'version%'                               | 机器和进程：CPU、内存、操作系统、文件句柄数、mongod 版本和编译信息、存储引擎、启动参数；all 列出全部启动参数                                                         |
+| mt.mem()                     | L1              | sys.memory_global_by_current_bytes                           | 内存都花在哪：常驻内存分成 WiredTiger 缓存、缓存以外的分配、tcmalloc 留着的空闲和 tcmalloc 以外；提示内存快满、缓存设得太大、脏数据多、空闲内存没还给系统            |
+| mt.vars('pattern')           | L1              | SHOW VARIABLES                                               | 运行参数（getParameter）：名字、当前值、能不能在运行时改（4.2 起）；可传关键字、通配符或正则过滤，如 mt.vars('ttl')                                                  |
+| mt.ps({secs, ns, all, sort}) | L2              | SHOW PROCESSLIST                                             | 正在执行的操作；secs 最短秒数，ns 库或集合，all 含空闲连接，sort: 'desc' 运行最久的在前（默认）/ 'asc' / 'opid'                                                      |
+| mt.cursors({secs, ns})       | L2              | SHOW PROCESSLIST WHERE Command = 'Sleep'                     | 打开着的游标：总数、noTimeout、超时回收的；每个空闲游标的集合、空闲多久、读了多少、原始查询（4.2 起）；可传 secs、ns                                                 |
+| mt.conns()                   | L2              | PROCESSLIST GROUP BY host                                    | 按客户端 IP 统计连接数                                                                                                                                               |
+| mt.pool({all})               | L1              | ProxySQL stats_mysql_connection_pool                         | 连出去的连接池（mongos 到各分片、成员之间），按目标主机汇总；all 再按连接池列出                                                                                      |
+| mt.users('db')               | L2              | SELECT * FROM mysql.user                                     | 用户和自定义角色：每个用户的库、角色、登录方式，自定义角色的权限和被几个用户直接用到；提示没开认证、权限过大、只能用 SHA-1、没有角色的用户；可传 'db'                |
+| mt.locks({all})              | L2              | sys.innodb_lock_waits                                        | 谁在等锁、锁被谁占着；all 显示所有被占用的锁                                                                                                                         |
+| mt.waits({interval, all})    | L2              | performance_schema.events_waits_summary_global_by_event_name | 各种等待放在一张表里：锁、读写票据、flow control、写冲突、应用线程驱逐 / 等缓存 / 读写盘、WiredTiger 内部的锁；各行口径不同，不相加                                  |
+| mt.conflicts('ns', {quick})  | L2              | SHOW STATUS LIKE 'Innodb_row_lock%'                          | 写冲突：整台每秒多少次、执行中冲突过的操作、最近有冲突的操作按集合、操作和写法分组；quick 只看前两项                                                                 |
+| mt.hot('ns', {history})      | L2 (history L3) | performance_schema.data_lock_waits                           | 热点：各集合每秒写入多少，这一刻同时在改同一个文档、用同一种写法的写操作；history 再读 oplog，看最近被写得最多的文档                                                 |
+| mt.txns({secs, sort})        | L2              | INFORMATION_SCHEMA.INNODB_TRX                                | 未提交的事务：开了多久、空闲多久、多久后自动中止；secs 最短秒数，sort: 'desc' / 'asc'                                                                                |
+| mt.top({interval, ns})       | L1              | sys.schema_table_statistics                                  | 各集合读写耗时，忙的在前；interval 采样秒数，0 = 启动以来累计；ns 库或集合                                                                                           |
+| mt.latency('db', {interval}) | L3 (quick L1)   | sys.statement_analysis                                       | 读 / 写 / 命令的平均延迟（毫秒），整台和各集合；interval 采样秒数，0 = 启动以来；quick 只看整台；默认所有用户库                                                      |
+| mt.builds()                  | L2              | ALTER TABLE progress                                         | 正在建的索引：哪个集合、哪个索引、在哪个阶段、进度、已经跑了多久                                                                                                     |
++------------------------------+-----------------+--------------------------------------------------------------+----------------------------------------------------------------------------------------------------------------------------------------------------------------------+
 
 ── 慢查询和执行计划 ──
-+----------------------------------+------------------------------------------+----------------------------------------------------------------------------------------------------------------------------------------------------------+
-| command                          | mysql                                    | description                                                                                                                                              |
-+----------------------------------+------------------------------------------+----------------------------------------------------------------------------------------------------------------------------------------------------------+
-| mt.slow({ms, ns, sort})          | mysql.slow_log                           | 慢查询（system.profile）；默认当前库，可传 'db'；ms 最短毫秒数，ns 集合，sort: 'desc' 新的在前（默认）/ 'asc' / 'ms' 最慢的在前                          |
-| mt.profile('db')                 | SHOW VARIABLES LIKE 'slow_query%'        | profiler 设置：每个库的级别、过滤条件，system.profile 存了多少、最早一条是什么时候；slowms、sampleRate 是整个实例共用的；默认所有库，可传 'db'           |
-| mt.digest('ns', {minutes, sort}) | pt-query-digest / sys.statement_analysis | 慢操作汇总：profiler / 慢日志里最近的记录按集合、操作和写法汇总次数、耗时（合计、平均、p95）、扫描和返回；sort: 'totalMs'（默认）/ 'count' / 'avgMs' ... |
-| mt.qstats({interval})            | SHOW STATUS LIKE 'Handler%'              | 查询效率：扫描的键和文档、返回的文档、每返回 1 条扫了几条、全表扫描、内存排序、写冲突、计划缓存命中；interval 采样秒数，0 = 启动以来累计                 |
-| mt.cmdstats({groupBy})           | SHOW STATUS LIKE 'Com_%'                 | 各种命令每秒执行多少次、失败多少、占多少；groupBy: 'category' 按类别汇总                                                                                 |
-| mt.bigops('ns', {history})       | sys.statement_analysis (rows_sent)       | 搬运大量数据的读写：profiler / 慢日志里返回或读盘多的读，按写法汇总；history 再看 oplog 里大的写入（4.4 起）                                             |
-| mt.log({n, grep, sev})           | performance_schema.error_log             | 最近的日志（getLog）；n 行数，grep 关键字或正则，sev: 'W' 只看警告及以上，startup 启动警告                                                               |
-| mt.explain(cursor)               | EXPLAIN [ANALYZE]                        | 执行计划排成表：每个阶段的索引、扫描和返回行数、耗时，标出全表扫描、内存排序；默认只看计划、不执行，analyze: true 执行一遍看扫描数和耗时                 |
-| mt.explainLog(n | line)          | EXPLAIN on a slow log query              | 对慢日志里的查询做 explain：先列出日志里记下的实际执行情况，再看现在的计划，计划变了会提示；n 是 mt.slow() / mt.log() 的行号，也可以传整行日志、命令     |
-| mt.logQuery(n | line)            | slow log → SQL                           | 把慢日志里的查询转成可以直接运行的 mongosh 语句（不执行），类型照原样保留                                                                                |
-| mt.planCache('coll')             | performance_schema digests               | 集合的计划缓存：每种查询形状缓存了哪个计划、是否生效、works；hash 按 queryHash / planCacheKey 过滤                                                       |
-+----------------------------------+------------------------------------------+----------------------------------------------------------------------------------------------------------------------------------------------------------+
++----------------------------------+-----------------+------------------------------------------+----------------------------------------------------------------------------------------------------------------------------------------------------------+
+| command                          | cost            | mysql                                    | description                                                                                                                                              |
++----------------------------------+-----------------+------------------------------------------+----------------------------------------------------------------------------------------------------------------------------------------------------------+
+| mt.slow({ms, ns, sort})          | L2              | mysql.slow_log                           | 慢查询（system.profile）；默认当前库，可传 'db'；ms 最短毫秒数，ns 集合，sort: 'desc' 新的在前（默认）/ 'asc' / 'ms' 最慢的在前                          |
+| mt.profile('db')                 | L2              | SHOW VARIABLES LIKE 'slow_query%'        | profiler 设置：每个库的级别、过滤条件，system.profile 存了多少、最早一条是什么时候；slowms、sampleRate 是整个实例共用的；默认所有库，可传 'db'           |
+| mt.digest('ns', {minutes, sort}) | L2              | pt-query-digest / sys.statement_analysis | 慢操作汇总：profiler / 慢日志里最近的记录按集合、操作和写法汇总次数、耗时（合计、平均、p95）、扫描和返回；sort: 'totalMs'（默认）/ 'count' / 'avgMs' ... |
+| mt.qstats({interval})            | L1              | SHOW STATUS LIKE 'Handler%'              | 查询效率：扫描的键和文档、返回的文档、每返回 1 条扫了几条、全表扫描、内存排序、写冲突、计划缓存命中；interval 采样秒数，0 = 启动以来累计                 |
+| mt.cmdstats({groupBy})           | L1              | SHOW STATUS LIKE 'Com_%'                 | 各种命令每秒执行多少次、失败多少、占多少；groupBy: 'category' 按类别汇总                                                                                 |
+| mt.bigops('ns', {history})       | L2 (history L3) | sys.statement_analysis (rows_sent)       | 搬运大量数据的读写：profiler / 慢日志里返回或读盘多的读，按写法汇总；history 再看 oplog 里大的写入（4.4 起）                                             |
+| mt.log({n, grep, sev})           | L2              | performance_schema.error_log             | 最近的日志（getLog）；n 行数，grep 关键字或正则，sev: 'W' 只看警告及以上，startup 启动警告                                                               |
+| mt.explain(cursor)               | L2 (analyze L4) | EXPLAIN [ANALYZE]                        | 执行计划排成表：每个阶段的索引、扫描和返回行数、耗时，标出全表扫描、内存排序；默认只看计划、不执行，analyze: true 执行一遍看扫描数和耗时                 |
+| mt.explainLog(n | line)          | L2 (analyze L4) | EXPLAIN on a slow log query              | 对慢日志里的查询做 explain：先列出日志里记下的实际执行情况，再看现在的计划，计划变了会提示；n 是 mt.slow() / mt.log() 的行号，也可以传整行日志、命令     |
+| mt.logQuery(n | line)            | L0              | slow log → SQL                           | 把慢日志里的查询转成可以直接运行的 mongosh 语句（不执行），类型照原样保留                                                                                |
+| mt.planCache('coll')             | L2              | performance_schema digests               | 集合的计划缓存：每种查询形状缓存了哪个计划、是否生效、works；hash 按 queryHash / planCacheKey 过滤                                                       |
++----------------------------------+-----------------+------------------------------------------+----------------------------------------------------------------------------------------------------------------------------------------------------------+
 
 ── 存储和索引 ──
-+-----------------------------+----------------------------------+-----------------------------------------------------------------------------------------------------------------------------------------+
-| command                     | mysql                            | description                                                                                                                             |
-+-----------------------------+----------------------------------+-----------------------------------------------------------------------------------------------------------------------------------------+
-| mt.dbs()                    | SHOW DATABASES                   | 各库占用的磁盘空间                                                                                                                      |
-| mt.colls('db')              | SHOW TABLE STATUS                | 各集合文档数、数据和索引大小，大的在前；默认当前库                                                                                      |
-| mt.desc('coll')             | DESC t                           | 集合的字段结构：抽样文档，列出每个字段的类型、出现比例和示例（数组列出抽到的最长有几项），加上集合选项、校验规则和索引；sample 抽样条数 |
-| mt.bigdocs('coll', {minKB}) | AVG_ROW_LENGTH / blob sizes      | 集合里的大文档：抽样看文档大小的分布（p50、p95、最大）和最大的几个 _id；sample 抽样条数，minKB 只列这么大以上的                         |
-| mt.frag('db')               | TABLES.DATA_FREE                 | 各集合删数据后可回收的磁盘空间，多的在前；默认当前库                                                                                    |
-| mt.cache('db')              | sys.innodb_buffer_stats_by_table | 各集合占用的 WiredTiger 缓存，多的在前；默认所有库                                                                                      |
-| mt.idx('coll')              | SHOW INDEX FROM t                | 索引的键、大小、使用次数和选项                                                                                                          |
-| mt.unusedIdx('db')          | sys.schema_unused_indexes        | 没被用过的索引（ops = 0），大的在前；默认所有用户库                                                                                     |
-| mt.dupIdx('db')             | sys.schema_redundant_indexes     | 冗余索引：键是另一个索引的前缀，如 {a: 1} 被 {a: 1, b: 1} 覆盖；默认所有用户库                                                          |
-| mt.ttl('db')                | information_schema.EVENTS        | TTL 索引：过期时间、最早一条的时间、超期了多久，以及 TTL 线程的状态；默认所有库                                                         |
-+-----------------------------+----------------------------------+-----------------------------------------------------------------------------------------------------------------------------------------+
++-----------------------------+------+----------------------------------+-----------------------------------------------------------------------------------------------------------------------------------------+
+| command                     | cost | mysql                            | description                                                                                                                             |
++-----------------------------+------+----------------------------------+-----------------------------------------------------------------------------------------------------------------------------------------+
+| mt.dbs()                    | L2   | SHOW DATABASES                   | 各库占用的磁盘空间                                                                                                                      |
+| mt.colls('db')              | L3   | SHOW TABLE STATUS                | 各集合文档数、数据和索引大小，大的在前；默认当前库                                                                                      |
+| mt.desc('coll')             | L3   | DESC t                           | 集合的字段结构：抽样文档，列出每个字段的类型、出现比例和示例（数组列出抽到的最长有几项），加上集合选项、校验规则和索引；sample 抽样条数 |
+| mt.bigdocs('coll', {minKB}) | L3   | AVG_ROW_LENGTH / blob sizes      | 集合里的大文档：抽样看文档大小的分布（p50、p95、最大）和最大的几个 _id；sample 抽样条数，minKB 只列这么大以上的                         |
+| mt.frag('db')               | L3   | TABLES.DATA_FREE                 | 各集合删数据后可回收的磁盘空间，多的在前；默认当前库                                                                                    |
+| mt.cache('db')              | L3   | sys.innodb_buffer_stats_by_table | 各集合占用的 WiredTiger 缓存，多的在前；默认所有库                                                                                      |
+| mt.idx('coll')              | L2   | SHOW INDEX FROM t                | 索引的键、大小、使用次数和选项                                                                                                          |
+| mt.unusedIdx('db')          | L3   | sys.schema_unused_indexes        | 没被用过的索引（ops = 0），大的在前；默认所有用户库                                                                                     |
+| mt.dupIdx('db')             | L3   | sys.schema_redundant_indexes     | 冗余索引：键是另一个索引的前缀，如 {a: 1} 被 {a: 1, b: 1} 覆盖；默认所有用户库                                                          |
+| mt.ttl('db')                | L3   | information_schema.EVENTS        | TTL 索引：过期时间、最早一条的时间、超期了多久，以及 TTL 线程的状态；默认所有库                                                         |
++-----------------------------+------+----------------------------------+-----------------------------------------------------------------------------------------------------------------------------------------+
 
 ── 复制 ──
-+-------------------------------+--------------------------------------------------------------+-------------------------------------------------------------------------------------------------------------------------------------------------------------------+
-| command                       | mysql                                                        | description                                                                                                                                                       |
-+-------------------------------+--------------------------------------------------------------+-------------------------------------------------------------------------------------------------------------------------------------------------------------------+
-| mt.repl()                     | SHOW SLAVE STATUS                                            | 副本集成员状态、复制延迟（秒）、同步源                                                                                                                            |
-| mt.rsconf()                   | SHOW SLAVE HOSTS                                             | 副本集配置（rs.conf()）：每个成员的优先级、投票、隐藏、延迟、标签和现在的状态，选举设置、默认读写关注；提示偶数个投票成员、仲裁节点、有投票权的延迟成员           |
-| mt.elections({history})       | MHA / orchestrator failover history                          | 选举：谁什么时候当的主、为什么、多久后可写，启动以来按原因分的选举次数；history: true 看 oplog 里的换主历史                                                       |
-| mt.concern()                  | SHOW VARIABLES LIKE 'rpl_semi_sync%' / transaction_isolation | 读写关注的各层：服务端默认（来源）、写关注模式、当前连接的设置、各级别的使用次数（写关注要启动参数打开）、正在执行的操作带的读写关注                              |
-| mt.flow({interval})           | Group Replication flow control                               | flow control：是否开着、是否正在限流、多数派落后多少、等了多久（每秒）、进入过几次限流；各成员落后多少；被拖住的操作和等待次数                                    |
-| mt.initialSync({all})         | CLONE plugin progress (clone_status)                         | 初始同步的进度：同步源、阶段、已复制多少、剩余估算（4.2 起）、oplog 起止和缓冲、应用了多少、失败和重试；各库、正在复制的集合；all 列出所有集合                    |
-| mt.oplog()                    | SHOW BINARY LOGS                                             | oplog 大小和能覆盖多长时间                                                                                                                                        |
-| mt.shards('db')               | sh.status()                                                  | 分片集群（要连 mongos）：均衡器、各分片的排空、区域、块数、数据量、哪些库的主分片，各分片集合的分片键和块分布；可传 'db' 只看一个库的集合                         |
-| mt.balancer('ns', {hours, n}) | sh.status() migration results                                | 均衡器和最近的块迁移：每次迁移的集合、从哪到哪、范围、文档数、耗时、结果，正在进行的迁移，均衡轮次；hours 看多久（默认 24），n 最多几条，ns 库或集合；要连 mongos |
-+-------------------------------+--------------------------------------------------------------+-------------------------------------------------------------------------------------------------------------------------------------------------------------------+
++-------------------------------+---------------------------------------+--------------------------------------------------------------+-------------------------------------------------------------------------------------------------------------------------------------------------------------------+
+| command                       | cost                                  | mysql                                                        | description                                                                                                                                                       |
++-------------------------------+---------------------------------------+--------------------------------------------------------------+-------------------------------------------------------------------------------------------------------------------------------------------------------------------+
+| mt.repl()                     | L2                                    | SHOW SLAVE STATUS                                            | 副本集成员状态、复制延迟（秒）、同步源                                                                                                                            |
+| mt.rsconf()                   | L1                                    | SHOW SLAVE HOSTS                                             | 副本集配置（rs.conf()）：每个成员的优先级、投票、隐藏、延迟、标签和现在的状态，选举设置、默认读写关注；提示偶数个投票成员、仲裁节点、有投票权的延迟成员           |
+| mt.elections({history})       | L2 (history L3, history, hours: 0 L4) | MHA / orchestrator failover history                          | 选举：谁什么时候当的主、为什么、多久后可写，启动以来按原因分的选举次数；history: true 看 oplog 里的换主历史                                                       |
+| mt.concern()                  | L2                                    | SHOW VARIABLES LIKE 'rpl_semi_sync%' / transaction_isolation | 读写关注的各层：服务端默认（来源）、写关注模式、当前连接的设置、各级别的使用次数（写关注要启动参数打开）、正在执行的操作带的读写关注                              |
+| mt.flow({interval})           | L2                                    | Group Replication flow control                               | flow control：是否开着、是否正在限流、多数派落后多少、等了多久（每秒）、进入过几次限流；各成员落后多少；被拖住的操作和等待次数                                    |
+| mt.initialSync({all})         | L2                                    | CLONE plugin progress (clone_status)                         | 初始同步的进度：同步源、阶段、已复制多少、剩余估算（4.2 起）、oplog 起止和缓冲、应用了多少、失败和重试；各库、正在复制的集合；all 列出所有集合                    |
+| mt.oplog()                    | L2                                    | SHOW BINARY LOGS                                             | oplog 大小和能覆盖多长时间                                                                                                                                        |
+| mt.shards('db')               | L3 ('db' L2)                          | sh.status()                                                  | 分片集群（要连 mongos）：均衡器、各分片的排空、区域、块数、数据量、哪些库的主分片，各分片集合的分片键和块分布；可传 'db' 只看一个库的集合                         |
+| mt.balancer('ns', {hours, n}) | L2                                    | sh.status() migration results                                | 均衡器和最近的块迁移：每次迁移的集合、从哪到哪、范围、文档数、耗时、结果，正在进行的迁移，均衡轮次；hours 看多久（默认 24），n 最多几条，ns 库或集合；要连 mongos |
++-------------------------------+---------------------------------------+--------------------------------------------------------------+-------------------------------------------------------------------------------------------------------------------------------------------------------------------+
 
+cost 是开销等级（静态的，按命令执行的东西定）：L0 纯客户端处理；L1 实例级的轻量状态命令；L2 有界的诊断读取；L3 开销较高、有上限（逐个集合遍历、oplog 历史、文档抽样）；L4 可能大范围扫描。括号里是加了这个选项时的等级，mt.help('名字') 里有每个命令读了什么
 都可以加 t() 的选项，如 {cols: ...}、{vertical: true}；mt.config({showCmd: false}) 不打印原生命令
 mt.help('ps') 看某个命令的详细用法、选项和输出的每一列
 ```
@@ -439,6 +440,9 @@ mt.ps() — 正在执行的操作    MySQL: SHOW PROCESSLIST
   all    true：同 currentOp 的 $all，包括空闲连接和内部线程
   sort   'desc' / 'asc' / 'opid' / 按列名的排序文档
   limit  最多列几个，默认 20（不跟 mt.config() 的 limit），0 = 全部
+
+开销：
+  默认  L2 有界的诊断读取 — $currentOp
 
 输出：
   opid          操作 ID，db.killOp(opid) 用它
@@ -477,6 +481,20 @@ mt.ps() — 正在执行的操作    MySQL: SHOW PROCESSLIST
 - **大小分逻辑和磁盘**：列名里带 `logical` 的是未压缩的数据量（BSON 大小），带 `disk` 的是磁盘上实际占的（WiredTiger 压缩后），带 `cached` 的是在内存缓存里占的（解压后）。同一份数据三者可以差好几倍。
 - **权限**：需要监控类权限，如 `clusterMonitor` 角色。权限不够、在单机上执行 `mt.repl()` / `mt.oplog()`、在 mongos 上执行 `mt.slow()` / `mt.top()` / `mt.locks()` / `mt.cache()` 时，只打印一行说明，不抛异常。
 - **版本**：老的 mongo shell 和 mongosh 都能用，CI 里在副本集上逐个版本测过。经 mongos 测过的有 `mt.shards()`、`mt.balancer()`、`mt.pool()`（包括有分片连不上时），以及 `mt.status()`、`mt.vars()`、`mt.mem()`、`mt.cursors()`、`mt.cmdstats()`、`mt.hot()`（能用）和 `mt.check()`、`mt.engine()`、`mt.qstats()`、`mt.profile()`、`mt.rsconf()`、`mt.elections()`（打印一行说明）；其余命令经 mongos 还没测过。
+
+### 开销等级：cost
+
+\`mt.cmds()\` 的 \`cost\` 列和 \`mt.help('名字')\` 的“开销”一段，标出每个命令会对实例做多少事。等级是静态的，按命令实际执行的东西定，不看实例当时的状态；也不只看用不用读票据，\`\$currentOp\`、\`serverStatus\` 在大实例上同样要 CPU 和序列化。
+
+| 等级 | 含义 | 例子 |
+|---|---|---|
+| L0 | 纯客户端处理，不访问数据库 | \`mt.logQuery()\`；\`t()\` / \`g()\` / \`mt.csv()\` 处理已经拿到的数据（传游标时开销是那个查询自己的） |
+| L1 | 实例级的轻量状态命令 | \`mt.status()\`、\`mt.engine()\`、\`mt.top()\`、\`mt.vars()\`、\`mt.rsconf()\` |
+| L2 | 有界的诊断读取：\`\$currentOp\`、profiler、内存日志、少量元数据和文档 | \`mt.ps()\`、\`mt.waits()\`、\`mt.slow()\`、\`mt.digest()\`、\`mt.repl()\`、\`mt.explain()\`（只取计划） |
+| L3 | 开销较高，有上限：逐个集合遍历、oplog 历史、文档抽样 | \`mt.check()\`、\`mt.colls()\`、\`mt.desc()\`、\`mt.bigdocs()\`、\`mt.hot({history: true})\` |
+| L4 | 可能大范围扫描 | \`mt.explain({analyze: true})\`（真的执行查询）、\`mt.elections({history: true, hours: 0})\`（扫整个 oplog） |
+
+加了选项会变的写在括号里，比如 \`L2 (history L3)\`、\`L3 (quick L1)\`。
 
 ### mt.check()：一键体检
 
