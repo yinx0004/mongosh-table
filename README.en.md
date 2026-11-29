@@ -1018,7 +1018,7 @@ Note: counts only what the profiler / slow log recorded: operations slower than 
 
 - **Read-only**: it reads `system.profile` (newest first by `$natural`, with limits) and `getLog`, by the same source rules as `mt.conflicts()`: one source at a time, never counted twice. It never turns on the profiler or changes log levels.
 - **Only what was recorded**: operations slower than `slowms`, also subject to `sampleRate` and `filter`; a note gives the current `slowms`. `totalMs` is not the server's whole load; for fast operations that run very often see `mt.cmdstats()` and `mt.top()`. With `sampleRate` below 1, `count` and `totalMs` are low by as much, and a note says so.
-- **Shapes look at structure only**: `{status: 'A'}` and `{status: 'B'}` are one shape. A note says when one shape used more than one plan (different values in the condition picked different indexes, or the plan cache switched plans).
+- **Shapes look at structure only**: `{status: 'A'}` and `{status: 'B'}` are one shape. Groups are by the structure of the condition, the `sort` and the stage names of `aggregate`; `limit`, projection, `hint` and `collation` are not told apart, so `limit(10)` and `limit(100000)` are in one group, and when a group varies a lot, `p95Ms` and `maxMs` stand well above `avgMs`. A note says when one shape used more than one plan (different values in the condition picked different indexes, or the plan cache switched plans).
 - **Slow log limits**: `getLog` holds only about the last 1024 lines, which may cover less than 60 minutes on a busy server; the source note says how far back it went. Before 4.4, `getLog` keeps only the first 512 characters of a line (1024 on 4.2), and the duration of a slow operation is at the end, so cut lines cannot be counted; a note says how many there were. On 4.0, aggregate and `getMore` lines with lock details often run past 512 characters too, so on those versions the profiler is the better source.
 - mongod only.
 
@@ -1094,8 +1094,8 @@ mt.cmdstats({all: true})                      // also list commands that did not
 | Column | Meaning |
 |---|---|
 | `command` / `category` | command name, category |
-| `ops` / `failed` | times run, and how many of those returned an error; per second when sampled |
-| `failed%` | `failed` as a share of `ops` |
+| `ops` / `failed` | times run, and how many of those MongoDB recorded as failed; per second when sampled |
+| `failed%` | `failed` as a share of `ops`: the ratio of command failures MongoDB records, not an application error rate |
 | `rejected` | rejected by query settings (8.0+, shown only when there are any) |
 | `share%` | share of all commands by `ops` (all commands, before the `category` and `command` filters) |
 | `commands` / `top` | with `groupBy`: how many commands of this category ran, and the 3 that ran most |
@@ -1138,7 +1138,11 @@ Here a client is placing orders: inserts, lookups by customer, status updates, a
 - Not the same as the `ops/s` in `mt.status()` (`opcounters`): `opcounters.command` is not the sum of these commands, and `query`, `insert`, `getmore` and so on are counted apart, so the two will not add up; no need to reconcile them.
 - A category only says what a command does, not which application sent it, nor exactly whether it reads or writes (an `aggregate` with `$out` writes, for instance). `hello` / `isMaster` are the heartbeats of drivers and replica set members (and the handshake on a new connection), so they are `HEARTBEAT`.
 - Commands it does not know go to `OTHER` and are never dropped: commands added in later versions, and `<UNKNOWN>` (command names that do not exist; a count only, no `failed`).
-- `failed` counts commands that returned an error. A duplicate key in a write is a `writeErrors` entry while the command itself succeeds, so it is not `failed`. Versions differ in what they count: on 3.6 an `aggregate` that errors while running is not counted as failed; on 8.0 a `find` with a wrongly typed argument adds to neither `total` nor `failed`.
+- **`failed` is not an application error count**: it is the number of command failures MongoDB records itself, not every reply with `ok: 0`. Results measured on 3.6 to 8.0 are in [docs/cmdstats-failed.en.md](docs/cmdstats-failed.en.md):
+  - Errors inside writes (duplicate keys, bulk writes where some documents fail, `ordered` or unordered) and `writeConcernError` come back with `ok: 1` and are not counted.
+  - A command refused for lack of privilege adds to neither `total` nor `failed`, so it does not show here at all.
+  - From 4.4 an `aggregate` with an unknown stage, and on 8.0 a `find` with a wrongly typed argument, add to neither either; on 3.6 a failed `findAndModify`, `aggregate` or `createIndexes` adds to `total` only.
+  - Timeouts, missing cursors and malformed queries are usually counted.
 - 3.6 and 4.4 list only the commands used since startup, 5.0+ list them all (hundreds); by default only the ones that ran in between are shown.
 - When the two samples came from different nodes or the server restarted in between, the cumulative values from the second sample are shown, with the reason at the top; commands whose counters went down are left out and listed at the end.
 
@@ -1774,9 +1778,9 @@ mt.waits({all: true})      // also list rows with no waits
 | `activeOps` / `waitingForLock` / `waitingForFlowControl` (header) | right now: operations running on client connections; those waiting for a lock or for flow control (internal threads included) |
 | `lockQueue` / `cacheUsed` / `cacheDirty` (header) | readers and writers queued on the global lock now; how full the cache is and how much of it is dirty |
 | `kind` / `item` | `lock` (the lock resource), `ticket` (`read` / `write`), `flowControl`, `writeConflict`, `cache` (`appEvict` = application threads helping evict, `waitForCache`, `timedOutForCache`), `disk` (`appRead` / `appWrite` = application threads reading and writing disk themselves), `wtLock` (WiredTiger internal locks) |
-| `waits/s` | waits that started (for write conflicts, retries); one still waiting is not counted again |
+| `waits/s` | waits in this period (for write conflicts, retries): for locks the waits that started, for tickets the waits that left the queue |
 | `waitMs/s` | time all threads spent waiting ÷ seconds: 1000 is about one thread waiting the whole time |
-| `avgMs` | average time per wait |
+| `avgMs` | `waitMs` ÷ `waits`, estimated from this period's increments, not the average length of waits that ended; see the notes below |
 | `now` | right now: tickets in use / total (from 7.0 also how many are queued), and the rate limit while flow control throttles |
 
 This 7.0 server has a 0.25 GB cache and 5 fixed read and write tickets; 12 programs are writing in batches and 6 are reading ranges:
@@ -1787,38 +1791,40 @@ This 7.0 server has a 0.25 GB cache and 5 fixed read and write tickets; 12 progr
             activeOps: 22
        waitingForLock: 0
 waitingForFlowControl: 0
-            lockQueue: readers 0, writers 3
-            cacheUsed: 84.6%
-           cacheDirty: 10.8%
+            lockQueue: readers 0, writers 0
+            cacheUsed: 78.7%
+           cacheDirty: 6.7%
 
-+---------------+----------------+---------+----------+-------+----------------+
-| kind          | item           | waits/s | waitMs/s | avgMs | now            |
-+---------------+----------------+---------+----------+-------+----------------+
-| lock          | Global         |       0 |        0 |       |                |
-| lock          | Database       |       0 |        0 |       |                |
-| lock          | Collection     |       0 |        0 |       |                |
-| ticket        | read           |       0 |        0 |       | 0 / 5          |
-| ticket        | write          |   140.9 |    302.5 |   2.1 | 5 / 5, queue 3 |
-| flowControl   | acquire        |         |        0 |       |                |
-| writeConflict | writeConflicts |       0 |          |       |                |
-| cache         | appEvict       |   580.2 |     42.3 |  0.07 |                |
-| cache         | waitForCache   |         |    217.1 |       |                |
-| disk          | appRead        |  1291.9 |     34.7 |  0.03 |                |
-| disk          | appWrite       |     228 |      9.6 |  0.04 |                |
-| wtLock        | txn global     |         |      0.1 |       |                |
-+---------------+----------------+---------+----------+-------+----------------+
-12 rows in set
-Note: waitMs/s is the time all threads spent waiting in this period ÷ seconds, so 1000 is about one thread waiting the whole time; waits/s counts waits that started (one still waiting is not counted again), and avgMs is the average per wait
++---------------+----------------+---------+----------+-------+-------+
+| kind          | item           | waits/s | waitMs/s | avgMs | now   |
++---------------+----------------+---------+----------+-------+-------+
+| lock          | Global         |       0 |        0 |       |       |
+| lock          | Database       |       0 |        0 |       |       |
+| lock          | Collection     |       0 |        0 |       |       |
+| ticket        | read           |       0 |        0 |       | 0 / 5 |
+| ticket        | write          |    16.3 |     94.4 |   5.8 | 2 / 5 |
+| flowControl   | acquire        |         |        0 |       |       |
+| writeConflict | writeConflicts |       0 |          |       |       |
+| cache         | appEvict       |     2.9 |      1.9 |  0.65 |       |
+| cache         | waitForCache   |         |      121 |       |       |
+| disk          | appRead        |   181.6 |     65.3 |  0.36 |       |
+| disk          | appWrite       |    37.5 |      0.4 |  0.01 |       |
++---------------+----------------+---------+----------+-------+-------+
+11 rows in set
+Note: waitMs/s is the time all threads spent waiting in this period ÷ seconds, so 1000 is about one thread waiting the whole time; waits/s is the number of waits in this period
+Note: avgMs = waitMs ÷ waits, estimated from this period's increments, not the average length of waits that ended: a lock wait is counted when it starts and its time accrues while it waits, so waits crossing the sample edges make it high or low; a ticket wait records both count and time when it leaves the queue
 Note: each row is measured its own way and one operation can count in several rows (waiting for a lock and for a ticket at once), so they must not be added up, and they do not say which one is the cause
-Note: all write tickets are in use now, so new operations queue: see which operations hold them with mt.ps()
 Note: for details: locks mt.locks(), tickets and cache mt.engine(), flow control mt.flow(), write conflicts mt.conflicts(), running operations mt.ps()
 ```
 
-No lock waits. Writes queued for a write ticket 141 times a second, 302 ms/s in all, 2.1 ms each on average, and at this moment all 5 write tickets are in use with 3 more queued. Application threads evict about 580 pages a second and spend 217 ms/s waiting for the cache. Disk reads are many but take 0.03 ms each (most likely still in the operating system's cache). Next, look at the cache and tickets with `mt.engine()` and at which writes these are with `mt.ps()`.
+No lock waits. 16 writes a second got a write ticket after queueing, 94 ms/s of queueing in all, 5.8 ms each on average. Application threads spend 121 ms/s waiting for the cache. Disk reads run at 182 a second, 0.36 ms each. Next, look at the cache and tickets with `mt.engine()` and at which writes these are with `mt.ps()`.
 
 - **Not added up, no cause named**: rows are measured differently and one operation can count in several rows (waiting for a lock and for a ticket at once), so there is no total and no row is named as the cause.
 - **Version differences**: counts and times for queueing on tickets exist from 7.0; before that only how many are in use now. From 8.0 tickets are in `queues.execution`, with the `normalPriority` and `exempt` groups added together. Flow control exists from 4.2, on replica sets only. From 4.4 a lock resource that never waited has no counters, and `Global` / `Database` / `Collection` then show 0.
-- A thread that keeps waiting counts toward `waitMs/s` every second but not again toward `waits/s`: measured with writes queued behind fsyncLock, the `Global` row showed `waits/s` 0 and `waitMs/s` about 1000 × the threads queued.
+- **Counts and times are recorded at different moments** (measured):
+  - Locks: a wait is counted when it starts and its time accrues while it waits. A thread that keeps waiting counts toward `waitMs/s` every second but not again toward `waits/s`: with writes queued behind fsyncLock on 3.6 and 8.0, the `Global` row showed `waits/s` 0 and `waitMs/s` about 1000 × the threads queued. So a wait that began before the sample makes `avgMs` high, and one that began near the end makes it low.
+  - Queueing for a ticket (7.0+): count and time are both recorded when the wait leaves the queue. On 7.0 and 8.0 a write that queued for 6 seconds added all 6 seconds at once when it got its ticket. `avgMs` is the average of the waits that ended in this period, and a long wait lands whole in the second it ended; those still queued show in `now` as `queue`.
+  - Cache, disk and WiredTiger internal locks: usually microseconds to milliseconds each, so the sample edges matter little.
 - It reads only `serverStatus` and `$currentOp`, no collections; mongod only.
 
 ### mt.conflicts(): write conflicts
@@ -3733,6 +3739,11 @@ MONGO_SHELL=mongo test/isync.sh mongo:3.6
 # read and write concern (replica set with an arbiter)
 test/concern.sh mongo:7.0
 MONGO_SHELL=mongo test/concern.sh mongo:4.2
+```
+
+```bash
+# what metrics.commands counts as failed (tests MongoDB itself, not run in CI; results in docs/cmdstats-failed.en.md)
+test/cmdfail.sh mongo:3.6 mongo:4.4 mongo:8.0
 ```
 
 ```bash

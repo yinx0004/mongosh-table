@@ -1021,7 +1021,7 @@ docsPerReturned: 24537
 
 - **只读**：读 `system.profile`（按 `$natural` 倒着读，有上限）和 `getLog`，来源规则同 `mt.conflicts()`，一次只用一个，不重复计数；不打开 profiler，不改日志级别。
 - **只统计记下来的**：慢于 `slowms` 的操作，还受 `sampleRate`、`filter` 影响，表下写明现在的 `slowms`。`totalMs` 不是整台的负载，快但次数很多的操作看 `mt.cmdstats()`、`mt.top()`。`sampleRate` 小于 1 时 `count`、`totalMs` 跟着偏小，表下会提示。
-- **写法只看结构**：`{status: 'A'}` 和 `{status: 'B'}` 是一种。同一种写法用了不止一个计划时表下有提示（条件里的值不同走了不同的索引，或者计划缓存换过计划）。
+- **写法只看结构**：`{status: 'A'}` 和 `{status: 'B'}` 是一种。分组看的是条件的结构、`sort` 和 `aggregate` 各阶段的名字；`limit`、projection、`hint`、`collation` 不分开，所以 `limit(10)` 和 `limit(100000)` 在同一组，组内差别大时 `p95Ms`、`maxMs` 会比 `avgMs` 大很多。同一种写法用了不止一个计划时表下有提示（条件里的值不同走了不同的索引，或者计划缓存换过计划）。
 - **慢日志的限制**：`getLog` 只有最近的 1024 行左右，忙的时候覆盖不了 60 分钟，实际覆盖到哪里看表下的来源说明。4.4 之前 `getLog` 每行只留前 512 个字符（4.2 是 1024 个），慢操作的耗时在行尾，被截断的行算不了，表下写明有几行；实测 4.0 上带锁信息的 aggregate、`getMore` 行也常常超过 512 个字符，这些版本上最好用 profiler。
 - 只能连 mongod。
 
@@ -1097,8 +1097,8 @@ mt.cmdstats({all: true})                      // 这期间没执行过的命令�
 | 列 | 说明 |
 |---|---|
 | `command` / `category` | 命令名、类别 |
-| `ops` / `failed` | 执行次数、其中返回错误的次数；采样时是每秒的量 |
-| `failed%` | `failed` 占 `ops` 的比例 |
+| `ops` / `failed` | 执行次数、其中 MongoDB 记为失败的次数；采样时是每秒的量 |
+| `failed%` | `failed` 占 `ops` 的比例：MongoDB 记下的命令失败比例，不是业务失败率 |
 | `rejected` | 被 query settings 拒绝的次数（8.0 起，有才显示） |
 | `share%` | 占全部命令的比例（按 `ops`；`category`、`command` 过滤之前的全部命令） |
 | `commands` / `top` | `groupBy` 时：这一类执行过几种命令，次数最多的 3 种 |
@@ -1141,7 +1141,11 @@ mt.cmdstats({all: true})                      // 这期间没执行过的命令�
 - 和 `mt.status()` 里的 `ops/s`（`opcounters`）不是一回事：`opcounters.command` 不是这里各命令的总和，`query`、`insert`、`getmore` 等也是分开计的，两边对不上是正常的，不用对账。
 - 类别只说明命令是干什么的，不代表是哪个业务发来的，也不是精确的读写属性（比如带 `$out` 的 `aggregate` 也会写）。`hello` / `isMaster` 是驱动和副本集成员的心跳（建连接时的握手也是它），归 `HEARTBEAT`。
 - 不认识的命令归 `OTHER`，不会丢：以后版本新加的命令，以及 `<UNKNOWN>`（不存在的命令名，只有次数，没有 `failed`）。
-- `failed` 是命令返回错误的次数。写入的重复键之类是 `writeErrors`，命令本身成功，不算 `failed`。各版本算法不完全一样：比如 3.6 上执行中出错的 `aggregate` 不算 `failed`；8.0 上参数类型不对的 `find`，`total`、`failed` 都不加。
+- **`failed` 不是业务失败**：是 MongoDB 自己记下的命令失败次数，不是所有返回 `ok: 0` 的。3.6～8.0 实测的结果见 [docs/cmdstats-failed.md](docs/cmdstats-failed.md)：
+  - 写入里的错误（重复键、批量写部分失败，`ordered`、unordered 都一样）和 `writeConcernError`，命令返回 `ok: 1`，不算。
+  - 没权限的命令 `total`、`failed` 都不加，在这里完全看不到。
+  - 4.4 起 `aggregate` 用了不认识的阶段、8.0 上 `find` 的参数类型不对，`total`、`failed` 也都不加；3.6 上 `findAndModify`、`aggregate`、`createIndexes` 失败只加 `total`。
+  - 超时、游标不存在、查询写错这类通常都算。
 - 3.6、4.4 只列出启动以来用过的命令，5.0 起列出全部（几百个），默认只列这期间执行过的。
 - 两次采样之间连到了别的节点或者重启过时，改用第二次的累计值并在开头写明；某个命令的计数变小了的不算进来，在最后列出。
 
@@ -1777,9 +1781,9 @@ mt.waits({all: true})      // 没有等待的行也列出来
 | `activeOps` / `waitingForLock` / `waitingForFlowControl`（表头） | 这一刻客户端连接上在执行的操作几个；在等锁、在等 flow control 的几个（包括内部线程） |
 | `lockQueue` / `cacheUsed` / `cacheDirty`（表头） | 全局锁现在排队的读、写；缓存用了多少、脏数据占多少 |
 | `kind` / `item` | `lock`（锁的资源）、`ticket`（`read` / `write`）、`flowControl`、`writeConflict`、`cache`（`appEvict` 应用线程帮忙驱逐、`waitForCache` 等缓存、`timedOutForCache`）、`disk`（`appRead` / `appWrite` 应用线程自己读写盘）、`wtLock`（WiredTiger 内部的锁） |
-| `waits/s` | 新开始的等待次数（写冲突是重试次数），一直在等的不再算 |
+| `waits/s` | 这段时间里的等待次数（写冲突是重试次数）：锁是开始等的次数，票据是排完队的次数 |
 | `waitMs/s` | 所有线程等的时间合计 ÷ 秒数：1000 大约相当于一直有 1 个线程在等 |
-| `avgMs` | 平均每次等多久 |
+| `avgMs` | `waitMs` ÷ `waits`，按这段时间的增量估算，不是已经结束的等待的平均时长，见下面的说明 |
 | `now` | 这一刻：票据用了几个 / 一共几个（7.0 起还有排队的个数），flow control 在限流时的限速 |
 
 下面这台 7.0 的缓存只给了 0.25 GB、读写票据固定 5 个，12 个程序在批量写入、6 个在按范围读：
@@ -1787,12 +1791,12 @@ mt.waits({all: true})      // 没有等待的行也列出来
 ```
 > mt.waits()
 -- db.serverStatus(): locks, wiredTiger, queues, flowControl, metrics.operation; db.getSiblingDB('admin').aggregate([{$currentOp: {allUsers: true}}, {$match: {active: true}}])，间隔 1 秒采样两次，带 /s 的是每秒的量
-            activeOps: 31
+            activeOps: 23
        waitingForLock: 0
 waitingForFlowControl: 0
             lockQueue: readers 0, writers 0
-            cacheUsed: 77.4%
-           cacheDirty: 5.0%
+            cacheUsed: 84.0%
+           cacheDirty: 11.5%
 
 +---------------+----------------+---------+----------+-------+-------+
 | kind          | item           | waits/s | waitMs/s | avgMs | now   |
@@ -1801,25 +1805,29 @@ waitingForFlowControl: 0
 | lock          | Database       |       0 |        0 |       |       |
 | lock          | Collection     |       0 |        0 |       |       |
 | ticket        | read           |       0 |        0 |       | 0 / 5 |
-| ticket        | write          |    44.2 |    367.9 |   8.3 | 1 / 5 |
+| ticket        | write          |    36.4 |    246.2 |   6.8 | 1 / 5 |
 | flowControl   | acquire        |         |        0 |       |       |
 | writeConflict | writeConflicts |       0 |          |       |       |
-| cache         | appEvict       |   505.9 |     97.9 |  0.19 |       |
-| cache         | waitForCache   |         |    490.4 |       |       |
-| disk          | appRead        |  4635.7 |     98.8 |  0.02 |       |
-| disk          | appWrite       |   155.1 |     10.8 |  0.07 |       |
+| cache         | appEvict       |    28.5 |     52.3 |   1.8 |       |
+| cache         | waitForCache   |         |    174.1 |       |       |
+| disk          | appRead        |   275.6 |     92.8 |  0.34 |       |
+| disk          | appWrite       |   100.4 |      6.7 |  0.07 |       |
 +---------------+----------------+---------+----------+-------+-------+
 11 rows in set
-注意：waitMs/s 是这段时间里所有线程等的时间加起来 ÷ 秒数，1000 大约相当于一直有 1 个线程在等；waits/s 是新开始的等待次数（一直在等的不再算），avgMs 是平均每次等多久
+注意：waitMs/s 是这段时间里所有线程等的时间加起来 ÷ 秒数，1000 大约相当于一直有 1 个线程在等；waits/s 是这段时间里的等待次数
+注意：avgMs = waitMs ÷ waits，是按这段时间的增量估算的，不是已经结束的等待的平均时长：锁的次数在开始等时记、时间边等边记，跨采样边界的等待让它偏大或偏小；票据的次数和时间都在排完队时记
 注意：各行口径不同，同一个操作可能同时算在几行里（比如等锁时也在等票据），不能相加，也不说明谁是原因
 注意：细看：锁 mt.locks()，票据和缓存 mt.engine()，flow control mt.flow()，写冲突 mt.conflicts()，正在执行的操作 mt.ps()
 ```
 
-没有锁等待。写入每秒有 44 次要排队等写票据，合计 368 ms/s，平均每次 8.3 ms。应用线程每秒帮忙驱逐 500 多个页面，等缓存合计 490 ms/s，大约一直有半个线程在等。读盘次数多，但每次只有 0.02 ms（多半还在操作系统的缓存里）。接下来用 `mt.engine()` 看缓存和票据，用 `mt.ps()` 看是哪些写入。
+没有锁等待。写入每秒有 36 次排完队拿到写票据，排队合计 246 ms/s，平均每次 6.8 ms。应用线程每秒帮忙驱逐将近 30 个页面，等缓存合计 174 ms/s。读盘每秒 276 次，每次 0.34 ms。接下来用 `mt.engine()` 看缓存和票据，用 `mt.ps()` 看是哪些写入。
 
 - **不相加、不归因**：各行口径不同，同一个操作可能同时算在几行里（等锁时也在等票据），所以不加总，也不判断谁是原因。
 - **版本差别**：票据 7.0 起才有排队的次数和时间，之前只看得到现在用了几个；8.0 起在 `queues.execution`，`normalPriority` 和 `exempt` 两组加在一起。flow control 4.2 起才有，只在副本集上。4.4 起没等过的锁资源没有计数，`Global` / `Database` / `Collection` 这时显示 0。
-- 一直在等的线程每秒都计入 `waitMs/s`，但不算新的 `waits/s`：实测 fsyncLock 让写入排队时，`Global` 那一行是 `waits/s` 0、`waitMs/s` 约 1000 × 排队的线程数。
+- **次数和时间记的时机不同**（实测）：
+  - 锁：次数在开始等时记，时间边等边记。一直在等的线程每秒都计入 `waitMs/s`，但不算新的 `waits/s`：3.6、8.0 上 fsyncLock 让写入排队时，`Global` 那一行是 `waits/s` 0、`waitMs/s` 约 1000 × 排队的线程数。所以采样前就在等的让 `avgMs` 偏大，快结束时才开始的让它偏小。
+  - 票据排队（7.0 起）：次数和时间都在排完队时记。7.0、8.0 上排了 6 秒的写，排完时一次记上 6 秒。`avgMs` 是这段时间排完队的平均时长，排了很久的会整段算在排完的那一秒；还在排的看 `now` 里的 `queue`。
+  - 缓存、磁盘、WiredTiger 内部的锁：每次通常只有微秒到毫秒，跨采样边界的影响很小。
 - 只读 `serverStatus` 和 `$currentOp`，不读集合；只能连 mongod。
 
 ### mt.conflicts()：写冲突
@@ -3742,6 +3750,11 @@ MONGO_SHELL=mongo test/isync.sh mongo:3.6
 # 读写关注的测试（带仲裁节点的副本集）
 test/concern.sh mongo:7.0
 MONGO_SHELL=mongo test/concern.sh mongo:4.2
+```
+
+```bash
+# metrics.commands 的 failed 算什么（测的是 MongoDB 本身，不在 CI 里，结果见 docs/cmdstats-failed.md）
+test/cmdfail.sh mongo:3.6 mongo:4.4 mongo:8.0
 ```
 
 ```bash
