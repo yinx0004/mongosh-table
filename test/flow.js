@@ -34,14 +34,6 @@ if (MT_PHASE === 'lagged') {
     print(lag && Number(lag[1]) >= 1 ? 'majority lag' : out);
     print(new RegExp('注意：正在限流：多数派提交点落后 [\\d.]+s，超过了 1s；主节点每秒只发 \\d+ 张写入票据。落后的有投票权的成员：' + MT_SECONDARY.replace(/\./g, '\\.') + ' \\(\\d+s\\)。采样期间写入每秒一共等了 [1-9]\\d* ms 票据（几个写入的加起来）').test(out) ? 'lagged note' : out);
   }, ['throttling', 'majority lag', 'lagged note']);
-  // 延迟趋势：从节点锁着、主节点一直在写，它的延迟每秒涨约 1 秒；余量按它的同步源（这个主节点）算
-  run('repl: trend on the primary', function () {
-    var out = capOut(function () { mt.repl({ interval: 5, showCmd: false, width: 400 }); });
-    var row = (out.split('\n').filter(function (l) { return l.indexOf('| ' + MT_SECONDARY + ' ') === 0; })[0] || '').replace(/ +/g, ' ');
-    print(/\| [\d.]+ \| FALLING_BEHIND \|/.test(row) ? 'falling behind' : out);
-    print(/\| \d[^|]*\((applied|written)\) \|/.test(row) && /\n *margin: [^\n]*（\S+；算了 1 个从这个节点同步的成员，0 个的同步源在别的节点）\n/.test(out) ? 'margin' : out);
-    print(/注意：延迟只精确到秒：lagChange\/s 按这 \d+ 秒算/.test(out) ? 'resolution note' : out);
-  }, ['falling behind', 'margin', 'resolution note']);
   // 写入是一条接一条的，两条之间的瞬间 currentOp 里没有它：隔 200 毫秒取一次，最多 30 次（约 6 秒），看到等过票据的 insert 为止。
   // 没看到时再用 currentOp 命令查一次，分清是真没有这样的操作，还是 mt.flow() 漏看了
   run('flow: lagged, held-up insert', function () {
@@ -54,6 +46,14 @@ if (MT_PHASE === 'lagged') {
     var raw = db.adminCommand({ currentOp: 1, active: true, ns: 'mtflow.t' }).inprog || [];
     print(out + '\ncurrentOp command on mtflow.t: ' + raw.length + ' ops, ' + raw.filter(function (op) { return op.flowControlStats && op.flowControlStats.acquireCount; }).length + ' with flowControlStats');
   }, ['held-up insert']);
+  // 延迟趋势：从节点锁着、主节点一直在写，它的延迟每秒涨约 1 秒；余量按它的同步源（这个主节点）算
+  run('repl: trend on the primary', function () {
+    var out = capOut(function () { mt.repl({ interval: 5, showCmd: false, width: 400 }); });
+    var row = (out.split('\n').filter(function (l) { return l.indexOf('| ' + MT_SECONDARY + ' ') === 0; })[0] || '').replace(/ +/g, ' ');
+    print(/\| [\d.]+ \| FALLING_BEHIND \|/.test(row) ? 'falling behind' : out);
+    print(/\| \d[^|]*\((applied|written)\) \|/.test(row) && /\n *margin: [^\n]*（\S+；算了 1 个从这个节点同步的成员，0 个的同步源在别的节点）\n/.test(out) ? 'margin' : out);
+    print(/注意：延迟只精确到秒：lagChange\/s 按这 \d+ 秒算/.test(out) ? 'resolution note' : out);
+  }, ['falling behind', 'margin', 'resolution note']);
 }
 
 // mt.repl() 在锁着的从节点上：回放是 0；buffer 在涨（4.x～7.0）或者卡住不动（8.0 上拉取也跟着停），各有一行提示
