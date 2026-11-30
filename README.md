@@ -3562,6 +3562,7 @@ mt.vars('wiredTiger*')    // 通配符：* 任意多个字符，? 一个字符
 mt.vars(/^ttl|^diag/i)    // 正则
 mt.vars({limit: 0})       // 全部列出
 mt.vars({group: 'timeouts'})   // 整理好的超时参数，见下面
+mt.vars({group: 'storage'})    // 还有 limits、replication、sharding、security 几组，见下面
 ```
 
 | 列 | 说明 |
@@ -3638,6 +3639,48 @@ mt.vars('txn', {group: 'timeouts'})   // 只看一层（或名字里含这个词
 - **还读了什么**：`rs.conf().settings`、`getDefaultRWConcern`（4.4 起）、`getClusterParameter`（8.0 起）、`getCmdLineOpts`，都是 L1。取不到的那几行不列：不是副本集时没有选举一层，分片连接池两行只在分片集群里列，mongos 上关机一行是 `mongosShutdownTimeoutMillisForSignaledShutdown`。
 - **客户端的超时看不到**：`connectTimeoutMS`、`socketTimeoutMS`、`serverSelectionTimeoutMS`、`waitQueueTimeoutMS` 和每个查询带的 `maxTimeMS` 在驱动里，服务端看不到，要看应用的连接串和驱动配置。
 - 事务的两个超时在 `mt.txns()` 的表头里也有（`lifetimeLimit`、`lockTimeout`）。
+
+### 其他分组：`limits`、`replication`、`storage`、`sharding`、`security`
+
+每组只放几个排障常看的参数，带默认值和说明，用法和 `timeouts` 一样：
+
+```js
+mt.vars({group: 'limits'})        // 内存排序、$group、建索引的内存上限，会话数
+mt.vars({group: 'replication'})   // 链式复制、回放的线程和批量、flow control、换同步源、初始同步（mongod 上）
+mt.vars({group: 'storage'})       // 启动配置里的缓存大小、检查点和日志间隔、读写票据、驱逐、快照历史（mongod 上）
+mt.vars({group: 'sharding'})      // 连接池；迁移和删孤儿文档（分片上）；均衡器的迁移间隔（配置服务器上）
+mt.vars({group: 'security'})      // authorization、keyFile、监听地址的启动配置，认证机制，TLS 模式
+```
+
+下面是 8.0 的官方镜像：它的启动脚本加了 `--bind_ip_all`，所以 `net.bindIp` 和默认不一样：
+
+```
+> mt.vars({group: 'security'})
+-- db.adminCommand({getParameter: {allParameters: true, showDetails: true}}); db.adminCommand({getCmdLineOpts: 1})
++---------------------------+----------------------------------------+----------------------------------------+---------+---------------------------------------------------------+
+| name                      | value                                  | default                                | changed | meaning                                                 |
++---------------------------+----------------------------------------+----------------------------------------+---------+---------------------------------------------------------+
+| security.authorization    | 没设                                   | 没设                                   |         | 启动配置里的 authorization                              |
+| security.keyFile          | 没设                                   | 没设                                   |         | 启动配置里的 keyFile（副本集 / 分片成员之间认证用）     |
+| net.bindIp                | *                                      | 没设                                   | true    | 启动配置里监听的地址；没设时只听 localhost              |
+| net.bindIpAll             | 没设                                   | 没设                                   |         | 启动配置里的 bindIpAll：true = 所有地址都听             |
+| authenticationMechanisms  | MONGODB-X509,SCRAM-SHA-1,SCRAM-SHA-256 | MONGODB-X509,SCRAM-SHA-1,SCRAM-SHA-256 |         | 允许的认证机制                                          |
+| scramIterationCount       | 10000                                  | 10000                                  |         | SCRAM-SHA-1 的迭代次数                                  |
+| scramSHA256IterationCount | 15000                                  | 15000                                  |         | SCRAM-SHA-256 的迭代次数（4.0 起）                      |
+| enableLocalhostAuthBypass | true                                   | true                                   |         | true：还没有用户时，从 localhost 连上来可以建第一个用户 |
+| tlsMode                   | disabled                               | disabled                               |         | TLS 模式（4.2 起）                                      |
+| clusterAuthMode           | undefined                              | undefined                              |         | 成员之间怎么认证；undefined = 没设                      |
++---------------------------+----------------------------------------+----------------------------------------+---------+---------------------------------------------------------+
+10 rows in set
+注意：changed 是和默认值不一样的：默认值是官方 3.6～8.0 实测的，定制版本的默认值可能不同，只作参考
+注意：default 是 3.6～8.0 各版本最新补丁的官方镜像上实测的（mongos、分片、配置服务器上也测过）；— 是没核实的（没测过的版本，或者同一版本各补丁不一样，比如 6.0 的读写票据数），这些不判断 changed。“没设”只说明启动配置里没有这一项
+注意：这里只列配置的事实，不推断安全状态：authorization 没设时，keyFile、clusterAuthMode 等配置也可能让授权打开；实际有没有开认证，用一个没有权限的连接试一下最准
+```
+
+- **默认值**：3.6、4.0、4.2、4.4、5.0、6.0、7.0、8.0 各版本最新补丁的官方镜像上实测，mongos、分片、配置服务器上也测过；版本不同的按版本取。没测过的版本，以及同一版本各补丁不一样的（6.0 的读写票据数），`default` 写 `—`，不判断 `changed`。
+- **按进程角色列**：mongos 也报复制、存储的参数，但在它上面不起作用，这两组只在 mongod 上列；`sharding` 组里迁移和删孤儿文档的参数只在分片上列，`balancerMigrationsThrottlingMs` 只在配置服务器上列，连 mongos 时表下会说去哪里看。
+- **启动配置**：`getCmdLineOpts` 只取表里列的几项，别的配置不输出。“没设”只说明配置里没有这一项；`security` 组只列配置的事实，不推断安全状态（`authorization` 没设时，`keyFile` 等配置也可能让授权打开）。
+- **来源**：`{cols: 'name,value,source'}` 能看到每行从哪里读的（`getParameter`、`rs.conf().settings`、`getCmdLineOpts`）。额外的请求只有 `getCmdLineOpts` 和 `rs.conf()`，都是 L1，只在选了需要它们的组时发。
 
 ### mt.engine()：存储引擎状态
 
