@@ -74,6 +74,7 @@ var calls = [
   ['mt.vars()', function () { mt.vars(); }],
   ["mt.vars('ttl')", function () { mt.vars('ttl'); }],
   ["mt.vars({group: 'timeouts'})", function () { mt.vars({ group: 'timeouts' }); }],
+  ["mt.vars({group: limits / replication / storage / sharding / security})", function () { ['limits', 'replication', 'storage', 'sharding', 'security'].forEach(function (g) { mt.vars({ group: g }); }); }],
   ['mt.conns({all: true})', function () { mt.conns({ all: true }); }],
   // budgetMs 用完：getMore 一次以后停下，发 killCursors 关掉游标
   ['mt.conns budget', function () { var t = 0; mt.conns({ _curBatch: 1, budgetMs: 5, _now: function () { t += 10; return t; } }); }],

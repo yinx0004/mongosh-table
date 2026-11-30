@@ -3551,6 +3551,7 @@ mt.vars('wiredTiger*')    // wildcards: * any characters, ? one character
 mt.vars(/^ttl|^diag/i)    // a regex
 mt.vars({limit: 0})       // list them all
 mt.vars({group: 'timeouts'})   // the curated timeouts, see below
+mt.vars({group: 'storage'})    // also limits, replication, sharding, security; see below
 ```
 
 | Column | Meaning |
@@ -3627,6 +3628,48 @@ Note: timeouts set by clients cannot be seen on the server: connectTimeoutMS, so
 - **What else it reads**: `rs.conf().settings`, `getDefaultRWConcern` (4.4+), `getClusterParameter` (8.0+) and `getCmdLineOpts`, all L1. Rows that cannot be read are left out: without a replica set there is no election layer, the two sharding pool rows are listed only in a sharded cluster, and on mongos the shutdown row is `mongosShutdownTimeoutMillisForSignaledShutdown`.
 - **Client timeouts cannot be seen**: `connectTimeoutMS`, `socketTimeoutMS`, `serverSelectionTimeoutMS`, `waitQueueTimeoutMS` and the `maxTimeMS` of each query live in the driver; see the application's connection string and driver settings.
 - The two transaction timeouts are also in the header of `mt.txns()` (`lifetimeLimit`, `lockTimeout`).
+
+### Other groups: `limits`, `replication`, `storage`, `sharding`, `security`
+
+Each group holds a few parameters often looked at when troubleshooting, with defaults and explanations, used like `timeouts`:
+
+```js
+mt.vars({group: 'limits'})        // memory limits of in-memory sorts, $group and index builds; sessions
+mt.vars({group: 'replication'})   // chained replication, apply threads and batches, flow control, sync source changes, initial sync (on mongod)
+mt.vars({group: 'storage'})       // cache size in the startup settings, checkpoint and journal intervals, tickets, eviction, snapshot history (on mongod)
+mt.vars({group: 'sharding'})      // connection pools; migrations and orphan cleanup (on shards); balancer migration spacing (on config servers)
+mt.vars({group: 'security'})      // authorization, keyFile and listen addresses in the startup settings, authentication mechanisms, TLS mode
+```
+
+Below is the official 8.0 image: its entrypoint adds `--bind_ip_all`, so `net.bindIp` differs from the default:
+
+```
+> mt.vars({group: 'security'})
+-- db.adminCommand({getParameter: {allParameters: true, showDetails: true}}); db.adminCommand({getCmdLineOpts: 1})
++---------------------------+----------------------------------------+----------------------------------------+---------+--------------------------------------------------------------------------------------+
+| name                      | value                                  | default                                | changed | meaning                                                                              |
++---------------------------+----------------------------------------+----------------------------------------+---------+--------------------------------------------------------------------------------------+
+| security.authorization    | not set                                | not set                                |         | authorization in the startup settings                                                |
+| security.keyFile          | not set                                | not set                                |         | keyFile in the startup settings (authentication between replica set / shard members) |
+| net.bindIp                | *                                      | not set                                | true    | addresses to listen on in the startup settings; when not set, only localhost         |
+| net.bindIpAll             | not set                                | not set                                |         | bindIpAll in the startup settings: true = listen on all addresses                    |
+| authenticationMechanisms  | MONGODB-X509,SCRAM-SHA-1,SCRAM-SHA-256 | MONGODB-X509,SCRAM-SHA-1,SCRAM-SHA-256 |         | authentication mechanisms allowed                                                    |
+| scramIterationCount       | 10000                                  | 10000                                  |         | SCRAM-SHA-1 iteration count                                                          |
+| scramSHA256IterationCount | 15000                                  | 15000                                  |         | SCRAM-SHA-256 iteration count (4.0+)                                                 |
+| enableLocalhostAuthBypass | true                                   | true                                   |         | true: with no users yet, a localhost connection may create the first user            |
+| tlsMode                   | disabled                               | disabled                               |         | TLS mode (4.2+)                                                                      |
+| clusterAuthMode           | undefined                              | undefined                              |         | how members authenticate to each other; undefined = not set                          |
++---------------------------+----------------------------------------+----------------------------------------+---------+--------------------------------------------------------------------------------------+
+10 rows in set
+Note: changed marks values that differ from the default: the defaults were measured on official 3.6 to 8.0 builds, and a custom build may differ, so treat it as a hint
+Note: default was measured on official images of the latest patch of each version from 3.6 to 8.0 (also on mongos, shards and config servers); — means not verified (an untested version, or patches of one version differ, like the 6.0 ticket counts), and those are not marked changed. "not set" only means the startup settings have no such entry
+Note: these are configuration facts, not a verdict on security: with authorization not set, keyFile, clusterAuthMode and the like may still turn authorization on; to know whether authentication is on, try a connection without privileges
+```
+
+- **Defaults** were measured on official images of the latest patch of 3.6, 4.0, 4.2, 4.4, 5.0, 6.0, 7.0 and 8.0, also on mongos, shards and config servers; where versions differ, the version's own default is used. For untested versions, and where patches of one version differ (the 6.0 ticket counts), `default` shows `—` and nothing is marked `changed`.
+- **Listed per process role**: a mongos reports replication and storage parameters too, but they do not apply to it, so those groups are listed only on mongod; in `sharding`, migration and orphan cleanup parameters are listed only on shards and `balancerMigrationsThrottlingMs` only on config servers, and on a mongos a note says where to look.
+- **Startup settings**: only the paths in the table are read from `getCmdLineOpts`; nothing else is printed. "not set" only means the settings have no such entry; the `security` group lists configuration facts and does not judge security (with `authorization` not set, `keyFile` and the like may still turn authorization on).
+- **Sources**: `{cols: 'name,value,source'}` shows where each row was read (`getParameter`, `rs.conf().settings`, `getCmdLineOpts`). The only extra requests are `getCmdLineOpts` and `rs.conf()`, both L1, sent only for the groups that need them.
 
 ### mt.engine(): storage engine status
 

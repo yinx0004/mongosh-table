@@ -927,6 +927,52 @@ run('mt.vars wildcard and regex', function () { mt.vars('featureCompat*', { show
 ]);
 run('mt.vars limit', function () { mt.vars({ limit: 2, showCmd: false }); }, ['2 rows in set  (共 ']);
 run('mt.vars none', function () { mt.vars('noSuchParameterX'); }, ['没有名字里含 noSuchParameterX 的参数']);
+// {group: 'limits' / 'replication' / 'storage' / 'sharding' / 'security'}：单节点副本集（不是分片集群）。每组该有的行都在，
+// 已知的默认值不是 —，值等于默认值；changed 只有 run.sh 的 --bind_ip_all（4.2 起记成 net.bindIp: '*'，之前是 net.bindIpAll: true）
+run('mt.vars groups', function () {
+  var v = db.version().split('.').map(Number), ge = function (a, b) { return v[0] > a || v[0] === a && v[1] >= b; };
+  var grp = function (g) { return capOut(function () { mt.vars({ group: g, showCmd: false }); }); };
+  var out = grp('limits'), rows = vgTable(out);
+  var names = ['maxIndexBuildMemoryUsageMegabytes', 'maxSessions', ge(4, 4) ? 'internalQueryMaxBlockingSortMemoryUsageBytes' : 'internalQueryExecMaxBlockingSortBytes']
+    .concat(ge(4, 2) ? ['internalDocumentSourceGroupMaxMemoryBytes'] : []).concat(ge(4, 4) ? ['maxNumActiveUserIndexBuilds'] : []).concat(ge(6, 0) ? ['allowDiskUseByDefault'] : []);
+  var bad = vgCheck(rows, names, [], []);
+  print(!bad.length && rows.length === names.length && /注意：default 是 3\.6～8\.0 各版本最新补丁的官方镜像上实测的/.test(out) ? 'ok limits' : bad.join('; ') + '\n' + out);
+  out = grp('replication'); rows = vgTable(out);
+  names = ['chainingAllowed', 'replWriterThreadCount', 'replBatchLimitOperations'].concat(ge(4, 0) ? ['replBatchLimitBytes'] : [])
+    .concat(ge(4, 2) ? ['enableFlowControl', 'flowControlTargetLagSeconds'] : []).concat(ge(4, 4) ? ['initialSyncTransientErrorRetryPeriodSeconds', 'oplogFetcherUsesExhaust'] : [])
+    .concat(ge(5, 0) ? ['maxNumSyncSourceChangesPerHour'] : []);
+  bad = vgCheck(rows, names, [], []);
+  print(!bad.length && rows.length === names.length ? 'ok replication' : bad.join('; ') + '\n' + out);
+  out = grp('storage'); rows = vgTable(out);
+  names = ['storage.wiredTiger.engineConfig.cacheSizeGB', 'syncdelay', 'journalCommitInterval', 'wiredTigerConcurrentReadTransactions', 'wiredTigerConcurrentWriteTransactions', 'wiredTigerEngineRuntimeConfig']
+    .concat(ge(5, 0) ? ['minSnapshotHistoryWindowInSeconds'] : []).concat(ge(6, 0) ? ['wiredTigerEvictionDirtyTargetGB', 'wiredTigerEvictionDirtyMaxGB'] : [])
+    .concat(ge(7, 0) ? ['storageEngineConcurrencyAdjustmentAlgorithm'] : []);
+  // 6.0 的读写票据数各补丁不同，没写默认值；wiredTigerEngineRuntimeConfig 前面的测试（mt.engine、mt.mem）设过，不看它
+  var six = v[0] === 6 && v[1] === 0 ? ['wiredTigerConcurrentReadTransactions', 'wiredTigerConcurrentWriteTransactions'] : [];
+  bad = vgCheck(rows.filter(function (r) { return r.name !== 'wiredTigerEngineRuntimeConfig'; }), names.filter(function (n) { return n !== 'wiredTigerEngineRuntimeConfig'; }), six, []);
+  print(!bad.length && rows.length === names.length && /\| storage\.wiredTiger\.engineConfig\.cacheSizeGB +\| 没设 +\| 没设 +\|/.test(out) ? 'ok storage' : bad.join('; ') + '\n' + out);
+  out = grp('sharding');
+  print(/这里（mongod）没有 sharding 这一组的参数：不是分片集群/.test(out) && !/\| name /.test(out) ? 'ok sharding' : out);
+  out = grp('security'); rows = vgTable(out);
+  names = ['security.authorization', 'security.keyFile', 'net.bindIp', 'net.bindIpAll', 'authenticationMechanisms', 'scramIterationCount', 'enableLocalhostAuthBypass', ge(4, 2) ? 'tlsMode' : 'sslMode', 'clusterAuthMode']
+    .concat(ge(4, 0) ? ['scramSHA256IterationCount'] : []);
+  bad = vgCheck(rows, names, [], [ge(4, 2) ? 'net.bindIp' : 'net.bindIpAll']);
+  print(!bad.length && rows.length === names.length && /\| security\.authorization +\| 没设 +\| 没设 +\|/.test(out) && !/\| sslMode /.test(out) === ge(4, 2) &&
+    /注意：changed 是和默认值不一样的/.test(out) && /注意：这里只列配置的事实，不推断安全状态/.test(out) ? 'ok security' : bad.join('; ') + '\n' + out);
+  // changed 的正向用例：运行时改 syncdelay，看完改回来
+  var a = db.getSiblingDB('admin');
+  a.runCommand({ setParameter: 1, syncdelay: 61 });
+  out = grp('storage');
+  a.runCommand({ setParameter: 1, syncdelay: 60 });
+  print(/\| syncdelay +\| 61 +\| 60 +\| true +\|/.test(out) ? 'ok changed' : out);
+  // 过滤、不认识的组
+  out = capOut(function () { mt.vars('repl', { group: 'replication', showCmd: false }); });
+  print(/\| replWriterThreadCount /.test(out) && !/chainingAllowed/.test(out) ? 'ok filter' : out);
+  out = capOut(function () { try { mt.vars({ group: 'nope' }); } catch (e) { print(e.message); } });
+  print(/group 可以是 'timeouts'、'limits'、'replication'、'storage'、'sharding'、'security'，不是 nope/.test(out) ? 'ok bad group' : out);
+  out = capOut(function () { mt.vars({ group: 'storage', cols: 'name,source', showCmd: false }); });
+  print(/\| syncdelay +\| getParameter +\|/.test(out) && /\| storage\.wiredTiger\.engineConfig\.cacheSizeGB \| getCmdLineOpts +\|/.test(out) ? 'ok source column' : out);
+}, ['ok limits', 'ok replication', 'ok storage', 'ok sharding', 'ok security', 'ok changed', 'ok filter', 'ok bad group', 'ok source column']);
 // {group: 'timeouts'}：整理好的超时参数，默认值 3.6～8.0 一样；取不到的行不列（事务 4.0 起，写关注 4.4 起，关机 6.0 起，defaultMaxTimeMS 8.0 起）
 run('mt.vars timeouts', function () {
   var v = db.version().split('.').map(Number), ge = function (a, b) { return v[0] > a || v[0] === a && v[1] >= b; };
@@ -949,7 +995,7 @@ run('mt.vars timeouts', function () {
   try { out = capOut(function () { mt.vars('cursorTimeout', { group: 'timeouts', showCmd: false }); }); } finally { a.runCommand({ setParameter: 1, cursorTimeoutMillis: old }); }
   print(/\| 游标 +\| cursorTimeoutMillis +\| 1000 \(1s\) +\| 600000 +\| true +\|/.test(out) && /注意：changed 是和默认值不一样的/.test(out) ? 'ok changed' : out);
 }, ['ok head', 'ok cursor session', 'ok election', 'ok txn', 'ok write concern', 'ok query shutdown', 'ok not sharded, no changes', 'ok filter', 'ok changed']);
-run('mt.vars bad group', function () { mt.vars({ group: 'x' }); }, ["mongotab: group 只能是 'timeouts'，不是 x"]);
+run('mt.vars bad group', function () { mt.vars({ group: 'x' }); }, ["mongotab: group 可以是 'timeouts'、'limits'、'replication'、'storage'、'sharding'、'security'，不是 x"]);
 // mt.engine：WiredTiger 的状态；4.4 起有 updates 和 history store，8.0 起检查点没有 running
 var v8 = Number(db.version().split('.')[0]) >= 8;
 run('mt.engine', function () { mt.engine(); }, [

@@ -59,6 +59,24 @@ run('mt.vars timeouts on mongos', function () {
   print(/\| 分片 +\| ShardingTaskExecutorPoolHostTimeoutMS +\| 300000 \(5m 0s\) +\| 300000 +\|/.test(out) && /\| 分片 +\| ShardingTaskExecutorPoolRefreshTimeoutMS +\| 20000 \(20s\) +\|/.test(out) &&
     !/\| 选举 /.test(out) && !/\| shutdownTimeoutMillisForSignaledShutdown /.test(out) && (v[0] < 6 || /\| 关机 +\| mongosShutdownTimeoutMillisForSignaledShutdown +\|/.test(out)) ? 'ok mongos' : out);
 }, ['ok mongos']);
+// mt.vars({group: 'sharding'})：mongos 上只有连接池两行，迁移的参数在分片上、均衡器的在配置服务器上；直接连 sh1 看分片上的那几行
+run('mt.vars sharding group', function () {
+  var v = db.version().split('.').map(Number), ge = function (a, b) { return v[0] > a || v[0] === a && v[1] >= b; };
+  var out = capOut(function () { mt.vars({ group: 'sharding', showCmd: false }); }), rows = vgTable(out);
+  var bad = vgCheck(rows, ['ShardingTaskExecutorPoolMaxSize', 'ShardingTaskExecutorPoolMinSize'], [], []);
+  print(!bad.length && rows.length === 2 && /注意：迁移和清理孤儿文档的参数在分片的主节点上看/.test(out) ? 'ok mongos' : bad.join('; ') + '\n' + out);
+  var sh1 = db.adminCommand({ listShards: 1 }).shards.filter(function (x) { return x._id === 'sh1'; })[0].host.replace(/^[^/]*\//, '');
+  var saved = db;
+  db = new Mongo(sh1).getDB('test');   // eslint-disable-line no-global-assign
+  try { out = capOut(function () { mt.vars({ group: 'sharding', showCmd: false }); }); } finally { db = saved; }   // eslint-disable-line no-global-assign
+  rows = vgTable(out);
+  var names = ['ShardingTaskExecutorPoolMaxSize', 'ShardingTaskExecutorPoolMinSize', 'migrateCloneInsertionBatchSize', 'migrateCloneInsertionBatchDelayMS',
+    'orphanCleanupDelaySecs', 'rangeDeleterBatchSize', 'rangeDeleterBatchDelayMS'].concat(ge(5, 0) ? ['chunkMigrationConcurrency'] : []);
+  bad = vgCheck(rows, names, [], []);
+  print(!bad.length && rows.length === names.length && !rows.some(function (r) { return r.name === 'balancerMigrationsThrottlingMs'; }) ? 'ok shard' : bad.join('; ') + '\n' + out);
+  out = capOut(function () { mt.vars({ group: 'replication', showCmd: false }); });
+  print(/这里（mongos）没有 replication 这一组的参数：在 mongod 上看/.test(out) ? 'ok replication on mongos' : out);
+}, ['ok mongos', 'ok shard', 'ok replication on mongos']);
 // mt.conns：mongos 上看的是连到这个 mongos 的客户端（$currentOp 加 localOps，4.0 起），不是分片上的连接（来源是 mongos 自己和配置服务器）。
 // 测试用的 shell 在单独的客户端容器里，连到 mongos 的连接都来自这个容器：表里的每一行都应该是它的地址。3.6 的 mongos 不支持 localOps，只有表头和说明
 var CONN_EXPECT = vmaj < 4 ? ['ok 3.6'] : ['ok apps', 'ok only this client', 'ok localOps', 'ok scope'];
