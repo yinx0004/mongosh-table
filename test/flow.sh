@@ -67,12 +67,12 @@ srv s --eval 'db.fsyncLock().ok' >/dev/null
 writer_start=$SECONDS
 docker exec -d "$name-p" "$srvshell" --quiet --eval '
   var c = db.getSiblingDB("mtflow").t, t0 = Date.now(), n = 0;
-  while (Date.now() - t0 < 25000) c.insertOne({x: n++}, {writeConcern: {w: 1}});'
+  while (Date.now() - t0 < 30000) c.insertOne({x: n++}, {writeConcern: {w: 1}});'
 sleep 10
 msh p --eval "var MT_PHASE = 'lagged'; var MT_SECONDARY = '$name-s:27017'" test/flow.js
 msh s --eval "var MT_PHASE = 'repl'" test/flow.js
 
-while [ $((SECONDS - writer_start)) -lt 28 ]; do sleep 1; done   # the writer stops 25 seconds after it started
+while [ $((SECONDS - writer_start)) -lt 33 ]; do sleep 1; done   # the writer stops 30 seconds after it started
 msh p --eval "var MT_PHASE = 'idle'" test/flow.js
 
 srv s --eval 'db.fsyncUnlock().ok' >/dev/null
