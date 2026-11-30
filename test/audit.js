@@ -106,6 +106,8 @@ var calls = [
   ['mt.ttl({detail: true, interval: 1})', function () { mt.ttl({ detail: true, interval: 1 }); }],
   ['mt.check()', function () { mt.check(); }],
   ['mt.check({quick: true})', function () { mt.check({ quick: true }); }],
+  ["mt.check({domain: 'concurrency,replication'})", function () { mt.check({ domain: 'concurrency,replication' }); }],
+  ["mt.check({domain: 'collections', group: false})", function () { mt.check({ domain: 'collections', group: false }); }],
   ['mt.check({deep: true})', function () { mt.check({ deep: true }); }],
   ['mt.check({ignorePressure: true})', function () { mt.check({ ignorePressure: true }); }],
   // 压力保护：用阈值把连接数调成 CRIT，走不执行 / 降级的路径
