@@ -399,12 +399,39 @@ run('mt.ttl', function () { mt.ttl('mtttl', { table: true }); }, [
 run('mt.ttl overdue', function () {
   var lines = [], realPrint = G.print;
   G.print = function () { lines.push(Array.prototype.join.call(arguments, ' ')); };
-  try { mt.ttl(tt, { cols: 'ns,overdueSecs', showCmd: false }); } finally { G.print = realPrint; }
+  try { mt.ttl(tt, { detail: true, cols: 'ns,overdueSecs', showCmd: false }); } finally { G.print = realPrint; }
   var m = /\| mtttl\.events \|\s+(\d+) \|/.exec(lines.join('\n'));
   var secs = m ? Number(m[1]) : -1;
   print(secs > 2 * 86400 - 3600 - 600 && secs < 2 * 86400 - 3600 + 600 ? 'overdue ok' : 'overdue bad ' + secs);
 }, ['overdue ok']);
 run('mt.ttl all dbs', function () { mt.ttl({ cols: 'ns,index' }); }, ['| mtttl.events ']);
+// 默认不取最早的一条：没有 oldest / overdueSecs 两列，提示用 detail
+run('mt.ttl default', function () {
+  var out = capOut(function () { mt.ttl('mtttl', { showCmd: false, table: true }); });
+  print(!/oldest|overdueSecs/.test(out.split('注意')[0]) && /注意：默认不查各 TTL 索引最早的一条；要看 oldest、overdueSecs 用 mt\.ttl\(\{detail: true\}\)/.test(out) ? 'no oldest by default' : out);
+}, ['no oldest by default']);
+// detail：multikey 的 TTL 索引要读完整个日期范围才能排序，不查（profiler 里不能有对它的 find）；partial 的合进过滤条件照样查；
+// hidden 的（4.4 起）不能 hint，也不查
+run('mt.ttl detail safety', function () {
+  var mk = tt.mk, pa = tt.pa, now = Date.now();
+  mk.createIndex({ at: 1 }, { expireAfterSeconds: 3600 });
+  mk.insertMany([{ at: [new Date(now - 3 * 86400000), new Date(now)] }, { at: new Date(now - 86400000) }]);
+  pa.createIndex({ at: 1 }, { expireAfterSeconds: 3600, partialFilterExpression: { k: 1 } });
+  pa.insertMany([{ at: new Date(now - 5 * 86400000), k: 2 }, { at: new Date(now - 2 * 86400000), k: 1 }]);
+  var hid = VER[0] > 4 || (VER[0] === 4 && VER[1] >= 4);
+  if (hid) { tt.hd.createIndex({ at: 1 }, { expireAfterSeconds: 3600 }); tt.hd.insertOne({ at: new Date(now - 86400000) }); tt.runCommand({ collMod: 'hd', index: { name: 'at_1', hidden: true } }); }
+  tt.setProfilingLevel(2);
+  var out = capOut(function () { mt.ttl('mtttl', { detail: true, showCmd: false, width: 300, table: true }); });
+  tt.setProfilingLevel(0);
+  var finds = tt.system.profile.find({ ns: 'mtttl.mk', op: 'query' }).count();
+  print(/注意：这些 TTL 索引没取最早的一条（会读太多）：[^\n]*mtttl\.mk\.at_1 \(multikey，要读完整个日期范围\)/.test(out) && finds === 0 ? 'multikey skipped, no find' : out + '\nfinds on mk: ' + finds);
+  // partial：只看 k: 1 的那条（2 天前），超期约 2 天 − 1 小时
+  var row = (out.split('\n').filter(function (l) { return l.indexOf('| mtttl.pa ') === 0; })[0] || '').split('|').map(function (x) { return x.trim(); });
+  var od = Number(row[row.length - 3]);
+  print(od > 2 * 86400 - 3600 - 600 && od < 2 * 86400 - 3600 + 600 ? 'partial queried' : out);
+  print(!hid || /mtttl\.hd\.at_1 \(hidden，不能 hint\)/.test(out) ? 'hidden skipped' : out);
+  tt.system.profile.drop();
+}, ['multikey skipped, no find', 'partial queried', 'hidden skipped']);
 db.adminCommand({ setParameter: 1, ttlMonitorEnabled: true });
 tt.dropDatabase();
 run('mt.ttl none', function () { mt.ttl('nottl'); }, ['Empty set', '没有 TTL 索引']);
@@ -706,6 +733,49 @@ run('mt.initialSync disk degrade', function () {
   var dirs = isRun({ _is: [isSt(1700000100, { copied: 10 })], _disk: [isDisk(100)], _cmdline: { ok: 1, parsed: { storage: { directoryPerDB: true } } } });
   print(dirs.indexOf('注意：开了 directoryPerDB 或 directoryForIndexes') >= 0 ? 'dirs note' : dirs);
 }, ['no disk, rest ok', 'dirs note']);
+// mt.ttl interval：只多取一次 metrics.ttl；_ttl 给两次，_ttlParams 给 getParameter，_rows 给 TTL 索引的行（不遍历集合）
+run('mt.ttl interval', function () {
+  var tl = function (t2, x) { return capOut(function () { mt.ttl(Object.assign({ showCmd: false, interval: 60, _ttlParams: { ok: 1, ttlMonitorEnabled: true, ttlMonitorSleepSecs: 60 },
+    _ttl: [{ passes: NumberLong('10'), deletedDocuments: NumberLong('1000') }, t2], _rows: [] }, x || {})); }); };
+  var out = tl({ passes: NumberLong('11'), deletedDocuments: NumberLong('1600') });
+  print(/\n *deleted\/s: 10\n/.test(out) && /\n *passes\+: 1\n/.test(out) && !/没观察到 TTL 删除|interval（/.test(out) ? 'rate' : out);
+  var zero = tl({ passes: NumberLong('10'), deletedDocuments: NumberLong('1000') });
+  print(/\n *deleted\/s: 0\n/.test(zero) && zero.indexOf('注意：这 60 秒里没观察到 TTL 删除：不代表没有过期的数据，也不代表 TTL 线程卡住了') >= 0 ? 'zero, with caveat' : zero);
+  var reset = tl({ passes: NumberLong('1'), deletedDocuments: NumberLong('5') });
+  print(!/deleted\/s/.test(reset) && reset.indexOf('注意：采样期间 TTL 的计数变小了') >= 0 ? 'reset' : reset);
+  var short = tl({ passes: NumberLong('10'), deletedDocuments: NumberLong('1001'), subPasses: NumberLong('3') }, { interval: 10 });
+  print(short.indexOf('注意：interval（10 秒）比 ttlMonitorSleepSecs（60 秒）短') >= 0 && /\n *deleted\/s: 0\.1\n/.test(short) ? 'short interval note' : short);
+}, ['rate', 'zero, with caveat', 'reset', 'short interval note']);
+// mt.pool interval：_cps 给两次 connPoolStats（隔 10 秒）。acquired / slowWaits 来自同一个取连接等待直方图，slowWait% 用增量算
+function cpsHost(created, buckets, extra) {
+  var h = { '[0ms, 50ms)': { count: NumberLong(String(buckets[0])) }, '[50ms, 100ms)': { count: NumberLong(String(buckets[1])) }, '[100ms, 150ms)': { count: NumberLong(String(buckets[2])) },
+    '[1000ms, inf)': { count: NumberLong(String(buckets[3])) }, totalCount: NumberLong(String(buckets[0] + buckets[1] + buckets[2] + buckets[3])) };
+  return Object.assign({ inUse: 2, available: 3, leased: 0, created: NumberLong(String(created)), refreshing: 0, refreshed: NumberLong('0'), wasNeverUsed: NumberLong('1'), acquisitionWaitTimes: h }, extra || {});
+}
+function cps(hosts) {
+  var tot = { created: 0, b: [0, 0, 0, 0] }, hs = {};
+  Object.keys(hosts).forEach(function (k) { hs[k] = cpsHost(hosts[k][0], hosts[k][1]); tot.created += hosts[k][0]; hosts[k][1].forEach(function (n, i) { tot.b[i] += n; }); });
+  var all = cpsHost(tot.created, tot.b);
+  return { totalInUse: 4, totalAvailable: 6, totalLeased: 0, totalCreated: NumberLong(String(tot.created)), totalRefreshing: 0, totalRefreshed: NumberLong('0'), totalWasNeverUsed: NumberLong('2'),
+    acquisitionWaitTimes: all.acquisitionWaitTimes, hosts: hs, pools: {}, replicaSets: {}, ok: 1 };
+}
+run('mt.pool interval', function () {
+  var pl = function (a1, a2) { return capOut(function () { mt.pool({ interval: 10, showCmd: false, width: 300, _cps: [a1, a2] }); }); };
+  var row = function (out, h) { return (out.split('\n').filter(function (l) { return l.indexOf('| ' + h + ' ') === 0; })[0] || 'no row ' + h).replace(/ +/g, ' '); };
+  // a：10 秒里借出 100 次，其中 10 次 ≥ 100 ms；b：没有借出（slowWait% 写 —）；c 采样期间消失，d 新出现；e 计数变小（重建）
+  var out = pl(cps({ 'a:27017': [10, [100, 50, 5, 0]], 'b:27017': [3, [20, 0, 0, 0]], 'c:27017': [1, [1, 0, 0, 0]], 'e:27017': [50, [500, 0, 0, 0]] }),
+    cps({ 'a:27017': [30, [180, 60, 13, 2]], 'b:27017': [3, [20, 0, 0, 0]], 'd:27017': [2, [5, 0, 0, 0]], 'e:27017': [1, [3, 0, 0, 0]] }));
+  print(/\| 2 \| 0 \| 10 \| 1 \| 10\.0% \| 0 \|/.test(row(out, 'a:27017')) ? 'a rates' : row(out, 'a:27017'));
+  print(/\| 0 \| 0 \| 0 \| 0 \| — \|/.test(row(out, 'b:27017')) ? 'b no checkouts' : row(out, 'b:27017'));
+  print(/— \| — \|/.test(row(out, 'c:27017')) && /— \| — \|/.test(row(out, 'd:27017')) && /— \| — \|/.test(row(out, 'e:27017')) ? 'changed and reset' : out);
+  print(out.indexOf('注意：这 10 秒里取连接等了 100 ms 以上有 10 次，占取连接次数的 ') >= 0 && out.indexOf('（a:27017）') >= 0 &&
+    /\n *acquired\/s: 10\n/.test(out) && /\n *slowWait%: 10\.0%\n/.test(out) && out.indexOf('注意：采样期间新出现或消失的连接池：d:27017、c:27017') >= 0 && out.indexOf('注意：采样期间计数变小（连接池重建或节点重启）：e:27017') >= 0 ? 'notes' : out);
+  print(!/\| created \||\| slowWaits \|/.test(out) && /\| created\/s \|/.test(out) ? 'rates replace totals' : out);
+  // 4.0：没有直方图，只有 created/s
+  var old = function (c) { var x = cps({ 'a:27017': [c, [0, 0, 0, 0]] }); delete x.acquisitionWaitTimes; delete x.hosts['a:27017'].acquisitionWaitTimes; delete x.hosts['a:27017'].refreshed; delete x.totalRefreshed; return x; };
+  var o40 = pl(old(5), old(25));
+  print(/\| created\/s \|/.test(o40) && !/acquired\/s|slowWait%/.test(o40) && /\| 2 \|$/.test(row(o40, 'a:27017').replace(/\| *$/, '|').trim()) || /\| 2 \|/.test(row(o40, 'a:27017')) ? 'old version' : o40);
+}, ['a rates', 'b no checkouts', 'changed and reset', 'notes', 'rates replace totals', 'old version']);
 run('mt.dbs', function () { mt.dbs(); }, ['| name ', '| disk ', '| mtest ', '合计 ']);
 run('mt.colls', function () { mt.colls('mtest'); }, ['| orders | ', '| name   | count | avgDoc | logical | disk ']);
 // avgDoc = 逻辑大小 / 条数，和 $collStats 的 avgObjSize 一致
@@ -1194,6 +1264,19 @@ run('mt.elections', function () {
   var none = capOut(function () { mt.elections({ history: true, hours: 0.0001, showCmd: false }); });   // 最近 0.36 秒
   print(/这段时间 oplog 里没有换主的记录/.test(none) ? 'none in range' : none);
 }, ['head', 'metrics', 'history hint', 'history', 'no notes', 'hours 24', 'hours 0', 'none in range']);
+// 刚换主的一小会儿 rs.status 里可能有两个 PRIMARY（旧主节点的心跳还没更新）：自己是主节点时以自己为准，否则取最近当选的
+run('mt.elections two primaries', function () {
+  var st = rs.status(), self = st.members.filter(function (x) { return x.self; })[0], old = new Date(Date.now() - 3600000);
+  st.members.push({ _id: 98, name: 'stale-pri:27017', health: 1, state: 1, stateStr: 'PRIMARY', electionDate: old });
+  var a = capOut(function () { mt.elections({ _status: st, showCmd: false }); });
+  print(a.indexOf('primary: ' + self.name) >= 0 ? 'self wins' : a);
+  var st2 = rs.status(), me2 = st2.members.filter(function (x) { return x.self; })[0];
+  me2.state = 2; me2.stateStr = 'SECONDARY';
+  st2.members.push({ _id: 97, name: 'new-pri:27017', health: 1, state: 1, stateStr: 'PRIMARY', electionDate: new Date() });
+  st2.members.push({ _id: 98, name: 'stale-pri:27017', health: 1, state: 1, stateStr: 'PRIMARY', electionDate: old });
+  var b = capOut(function () { mt.elections({ _status: st2, showCmd: false }); });
+  print(b.indexOf('primary: new-pri:27017') >= 0 ? 'newest wins' : b);
+}, ['self wins', 'newest wins']);
 run('mt.shards not mongos', function () { mt.shards(); }, ['mt.shards() 要连 mongos（分片集群的路由）']);   // 分片集群的测试在 test/shard.js
 run('mt.balancer not mongos', function () { mt.balancer(); }, ['mt.balancer() 要连 mongos（分片集群的路由）']);
 // 用户和自定义角色（这里没开认证；开了认证的情况在 test/auth.js）。测完删掉

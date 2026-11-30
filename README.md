@@ -360,7 +360,7 @@ true
 | mt.ps({secs, ns, all, sort}) | L2              | SHOW PROCESSLIST                                             | 正在执行的操作；secs 最短秒数，ns 库或集合，all 含空闲连接，sort: 'desc' 运行最久的在前（默认）/ 'asc' / 'opid'                                                             |
 | mt.cursors({secs, ns})       | L2              | SHOW PROCESSLIST WHERE Command = 'Sleep'                     | 打开着的游标：总数、noTimeout、超时回收的；每个空闲游标的集合、空闲多久、读了多少、原始查询（4.2 起）；可传 secs、ns                                                        |
 | mt.conns({groupBy, all})     | L2 (all L3)     | PROCESSLIST GROUP BY host / program_name                     | 连接来源：按客户端 IP（默认）、appName 或驱动汇总连接数、正在执行的、其中读 / 写 / 长操作各几个；groupBy: 'app' / 'driver'                                                  |
-| mt.pool({all})               | L1              | ProxySQL stats_mysql_connection_pool                         | 连出去的连接池（mongos 到各分片、成员之间），按目标主机汇总；all 再按连接池列出                                                                                             |
+| mt.pool({interval, all})     | L1              | ProxySQL stats_mysql_connection_pool                         | 连出去的连接池（mongos 到各分片、成员之间），按目标主机汇总；all 再按连接池列出；interval 看每秒新建、借出、慢等待                                                          |
 | mt.users('db')               | L2              | SELECT * FROM mysql.user                                     | 用户和自定义角色：每个用户的库、角色、登录方式，自定义角色的权限和被几个用户直接用到；提示没开认证、权限过大、只能用 SHA-1、没有角色的用户；可传 'db'                       |
 | mt.locks({all})              | L2              | sys.innodb_lock_waits                                        | 谁在等锁、锁被谁占着；all 显示所有被占用的锁                                                                                                                                |
 | mt.waits({interval, all})    | L2              | performance_schema.events_waits_summary_global_by_event_name | 各种等待放在一张表里：锁、读写票据、flow control、写冲突、应用线程驱逐 / 等缓存 / 读写盘、WiredTiger 内部的锁；各行口径不同，不相加                                         |
@@ -402,7 +402,7 @@ true
 | mt.idx('coll')              | L2   | SHOW INDEX FROM t                | 索引的键、大小、使用次数和选项                                                                                                          |
 | mt.unusedIdx('db')          | L3   | sys.schema_unused_indexes        | 没被用过的索引（ops = 0），大的在前；默认所有用户库                                                                                     |
 | mt.dupIdx('db')             | L3   | sys.schema_redundant_indexes     | 冗余索引：键是另一个索引的前缀，如 {a: 1} 被 {a: 1, b: 1} 覆盖；默认所有用户库                                                          |
-| mt.ttl('db')                | L3   | information_schema.EVENTS        | TTL 索引：过期时间、最早一条的时间、超期了多久，以及 TTL 线程的状态；默认所有库                                                         |
+| mt.ttl('db', {detail})      | L3   | information_schema.EVENTS        | TTL 索引：过期时间，以及 TTL 线程的状态；detail 再取各索引最早的一条、超期了多久；interval 看整个实例每秒删了多少；默认所有库           |
 +-----------------------------+------+----------------------------------+-----------------------------------------------------------------------------------------------------------------------------------------+
 
 ── 复制 ──
@@ -3161,8 +3161,9 @@ maxOpenFiles: 20480
 `mt.conns()` 看的是客户端连进来的连接；`mt.pool()` 看的是这个节点连出去的：mongos 到各分片和配置服务器，或者 mongod 到其他成员。相当于 ProxySQL 的 `stats_mysql_connection_pool`，执行的是 `connPoolStats`，mongos 和 mongod 都能用。
 
 ```js
-mt.pool()              // 按目标主机汇总
-mt.pool({all: true})   // 再按连接池（任务执行器、ShardRegistry、ReplNetwork...）列出
+mt.pool()                  // 按目标主机汇总
+mt.pool({all: true})       // 再按连接池（任务执行器、ShardRegistry、ReplNetwork...）列出
+mt.pool({interval: 10})    // 再隔 10 秒采一次：每秒新建、借出、慢等待几次
 ```
 
 | 字段 | 说明 |
@@ -3265,9 +3266,34 @@ MinSizeForConfigServers: -1（同上）
 注意：ShardingTaskExecutorPool* 是 mongos（和分片上的 mongod）连到各分片、配置服务器的连接池设置，按“每个连接池、每个主机”生效（连接池的个数是 taskExecutorPoolSize，8.0 起没有这个参数）：不是整个进程的总上限，不能拿 MaxSize 和 inUse 比；-1 是没有显式设上限，不代表容量无限（还受打开文件数、对方的 maxIncomingConnections 和内存限制）；也不是业务驱动的 maxPoolSize
 ```
 
+加 `interval` 时隔 N 秒再取一次 `connPoolStats`，累计的 `created`、`slowWaits` 等换成每秒的速率（连接池参数不重复取）。下面是 MongoDB 7.0 三成员副本集的主节点，连到另外两个成员的连接池每秒借出几次（心跳、复制用）：
+
+```
+> mt.pool({interval: 10})
+-- db.adminCommand({connPoolStats: 1}); getCmdLineOpts: sharding.clusterRole，间隔 10 秒采样两次，带 /s 的是每秒的量
+         inUse: 0
+     available: 4
+        leased: 0
+    refreshing: 0
+     created/s: 0.1
+   refreshed/s: 0.1
+    acquired/s: 3
+   slowWaits/s: 0
+wasNeverUsed/s: 0
+     slowWait%: 0.0%
++-----------+-------+-----------+--------+------------+-----------+-------------+------------+-------------+----------------+-----------+
+| host      | inUse | available | leased | refreshing | created/s | refreshed/s | acquired/s | slowWaits/s | wasNeverUsed/s | slowWait% |
++-----------+-------+-----------+--------+------------+-----------+-------------+------------+-------------+----------------+-----------+
+| db2:27017 |     0 |         1 |      0 |          0 |         0 |           0 |          1 |           0 |              0 |      0.0% |
+| db3:27017 |     0 |         3 |      0 |          0 |       0.1 |         0.1 |          2 |           0 |              0 |      0.0% |
++-----------+-------+-----------+--------+------------+-----------+-------------+------------+-------------+----------------+-----------+
+2 rows in set
+```
+
 - **连接池设置的作用范围**：`ShardingTaskExecutorPool*` 是 mongos（和分片上的 mongod）连到各分片、配置服务器的连接池设置，按“每个连接池、每个主机”生效，不是整个进程的总上限，所以不拿 `MaxSize` 和 `inUse` 比、不算使用率。`MaxSize` 是 -1 表示没有显式设上限，不代表容量无限（还受打开文件数、对方的 `maxIncomingConnections` 和内存限制）。它们也不是业务驱动的 `maxPoolSize`。不显示默认值：各版本不一样（`MaxSize` 在 8.0 是 32767，之前是 -1），定制版本也可能不同。
 - 表里的主机来自两处：连接池里有连接的主机，和复制集监视器（`replicaSets`）知道的主机；所以连不上的主机也会列出来。
-- 这些情况会在最后提示：复制集监视器连不上某个主机；某个副本集没有主节点；取连接等了 100 ms 以上。
+- 这些情况会在最后提示：复制集监视器连不上某个主机；某个副本集没有主节点；取连接等了 100 ms 以上（带 `interval` 时只说这段时间的次数和占比）。
+- `interval` 的速率：`created/s`（新建）、`refreshed/s`（6.0 起）、`acquired/s`（借出，7.0 起，取连接等待直方图的 `totalCount`）、`slowWaits/s`（同一个直方图 `[100ms, 150ms)` 起各档，即 ≥ 100 ms）、`slowWait%`（两者增量之比，没有借出时写 —）、`wasNeverUsed/s`（建了没用就关的）。两次采样按主机对上：采样期间新出现、消失、计数变小（重建、重启）的写 —，只是尽力识别；表头的速率是各主机算得出的增量之和，不用 `total*`（有连接池消失时它们会变小）。只显示速率，不判断“连接在反复重建”：`created/s` 和 `inUse` 口径不同，不能直接比。默认 `interval` 是 0，不改变原来的耗时。
 - mongos 连各分片的连接池大小由 `ShardingTaskExecutorPoolMinSize` / `MaxSize` / `MaxConnecting` 控制，用 `mt.vars('ShardingTaskExecutorPool')` 看。
 - 单机和单节点副本集一般没有连出去的连接，只打印一行说明。
 
@@ -3741,11 +3767,15 @@ dirty: 0 B (0.0%)
 相当于查 MySQL 里定时清理数据的 EVENT（`information_schema.EVENTS`）：哪些集合会自动删过期数据，删得跟不跟得上。
 
 ```js
-mt.ttl()          // 所有库
-mt.ttl('shop')    // 只看一个库，也可以传 db 对象
+mt.ttl()                    // 所有库：TTL 索引和过期时间，加上 TTL 线程的状态
+mt.ttl('shop')              // 只看一个库，也可以传 db 对象
+mt.ttl({detail: true})      // 再逐个索引取最早的一条，算出超期多久
+mt.ttl({interval: 60})      // 再隔 60 秒取一次 metrics.ttl，算整个实例每秒删了多少
 ```
 
-上面几行是 TTL 后台线程的状态：`ttlMonitorEnabled` 是否在跑、`ttlMonitorSleepSecs` 每隔几秒扫一遍（默认 60），`passes` 扫了几遍、`deletedDocuments` 一共删了多少条（都是启动以来的累计）。下面每个 TTL 一行：
+上面几行是 TTL 后台线程的状态：`ttlMonitorEnabled` 是否在跑、`ttlMonitorSleepSecs` 每隔几秒扫一遍（默认 60），`passes` 扫了几遍、`deletedDocuments` 一共删了多少条（都是启动以来的累计；8.0 起还有 `subPasses`）。下面每个 TTL 一行。
+
+**默认不再取各索引最早的一条**（之前的版本默认取）：TTL 索引多时，逐个 explain 和查询的开销会累积。要看 `oldest` / `overdueSecs` 用 `{detail: true}`。
 
 | 列 | 说明 |
 |---|---|
@@ -3753,29 +3783,61 @@ mt.ttl('shop')    // 只看一个库，也可以传 db 对象
 | `index` | TTL 索引名；时间序列集合显示 `(timeseries)`，聚簇集合显示 `(clustered)`（这两种的过期时间设在集合上，不在索引上） |
 | `field` | 按哪个日期字段算过期 |
 | `expireAfterSeconds` / `expire` | 过期时间，秒数和换算后的时长 |
-| `oldest` | 这个字段最早的一条（顺着 TTL 索引取，很快） |
-| `overdueSecs` | 最早那条已经超过过期时间多少秒 |
+| `oldest` | `detail` 时：这个字段最早的一条（顺着 TTL 索引取；先 explain，计划是有界的索引扫描才取） |
+| `overdueSecs` | `detail` 时：最早那条已经超过过期时间多少秒 |
+| `deleted/s` / `passes+` / `subPasses+` | `interval` 时（表头）：整个实例每秒删了多少，采样期间跑了几轮 |
 | `options` | `partial=条件`、`hidden` |
+
+下面是 MongoDB 7.0 上的 `shop` 库：TTL 线程先停着，有 3 万条 `sessions` 和一条 `carts` 已经过期。默认只列索引：
 
 ```
 > mt.ttl('shop')
 -- db.getSiblingDB('shop'): getCollectionInfos() + each getIndexes() → expireAfterSeconds; getParameter ttlMonitor*; serverStatus().metrics.ttl
   ttlMonitorEnabled: false
 ttlMonitorSleepSecs: 60
-             passes: 0
-   deletedDocuments: 0
-+---------------+---------------+-----------+--------------------+------------+-------------------------+-------------+---------+
-| ns            | index         | field     | expireAfterSeconds | expire     | oldest                  | overdueSecs | options |
-+---------------+---------------+-----------+--------------------+------------+-------------------------+-------------+---------+
-| shop.sessions | lastSeen_1    | lastSeen  |               1800 | 30m 0s     | 2026-11-21 19:55:35.958 |       49742 |         |
-| shop.orders   | ttl_createdAt | createdAt |           31536000 | 365d 0h 0m | 2026-05-06 10:14:35.923 |           0 |         |
-| shop.metrics  | (timeseries)  | ts        |             604800 | 7d 0h 0m   |                         |             |         |
-+---------------+---------------+-----------+--------------------+------------+-------------------------+-------------+---------+
+             passes: 3
+   deletedDocuments: 60004
+          subPasses: 3
++---------------+-------------+-----------+--------------------+-----------+-----------------------------+
+| ns            | index       | field     | expireAfterSeconds | expire    | options                     |
++---------------+-------------+-----------+--------------------+-----------+-----------------------------+
+| shop.carts    | updatedAt_1 | updatedAt |             604800 | 7d 0h 0m  | partial={status: abandoned} |
+| shop.events   | at_1        | at        |            2592000 | 30d 0h 0m |                             |
+| shop.sessions | lastSeen_1  | lastSeen  |               1800 | 30m 0s    |                             |
++---------------+-------------+-----------+--------------------+-----------+-----------------------------+
 3 rows in set
+注意：默认不查各 TTL 索引最早的一条；要看 oldest、overdueSecs 用 mt.ttl({detail: true})（每个 TTL 索引先 explain，计划有界才查）
+```
+
+打开 TTL 线程后加 `detail: true, interval: 60`：`carts` 的 partial 索引合进过滤条件照样查到了最早的一条；`events` 的索引是 multikey（有一条的 `at` 是数组），按索引排序要读完整个日期范围，所以没查，最后写了原因。这 60 秒里 TTL 线程跑了一轮，删了 3 万条：
+
+```
+> mt.ttl('shop', {detail: true, interval: 60})
+-- db.getSiblingDB('shop'): getCollectionInfos() + each getIndexes() → expireAfterSeconds; each TTL index: explain, then the oldest document through it; getParameter ttlMonitor*; serverStatus().metrics.ttl，间隔 60 秒采样两次，带 /s 的是每秒的量
+  ttlMonitorEnabled: true
+ttlMonitorSleepSecs: 60
+             passes: 4
+   deletedDocuments: 90006
+          subPasses: 4
+          deleted/s: 500
+            passes+: 1
+         subPasses+: 1
++---------------+-------------+-----------+--------------------+-----------+-------------------------+-------------+-----------------------------+
+| ns            | index       | field     | expireAfterSeconds | expire    | oldest                  | overdueSecs | options                     |
++---------------+-------------+-----------+--------------------+-----------+-------------------------+-------------+-----------------------------+
+| shop.carts    | updatedAt_1 | updatedAt |             604800 | 7d 0h 0m  | 2026-11-20 18:36:17.310 |      172828 | partial={status: abandoned} |
+| shop.sessions | lastSeen_1  | lastSeen  |               1800 | 30m 0s    | 2026-11-29 16:31:17.320 |        5728 |                             |
+| shop.events   | at_1        | at        |            2592000 | 30d 0h 0m |                         |             |                             |
++---------------+-------------+-----------+--------------------+-----------+-------------------------+-------------+-----------------------------+
+3 rows in set
+注意：这些 TTL 索引没取最早的一条（会读太多）：shop.events.at_1 (multikey，要读完整个日期范围)
+注意：deleted/s 是整个实例的删除速率，不能据此判断是哪个集合在删、哪个集合积压
 ```
 
 - `overdueSecs` 正常应该在 TTL 线程的间隔（60 秒）左右或者是 0；明显更大，说明 TTL 删不过来（过期的数据太多）、或者线程没在跑（如上例 `ttlMonitorEnabled: false`）。字段的值不是日期的文档 TTL 不会删，`oldest` 也不算它们。
-- 只有普通 TTL 索引算 `oldest` / `overdueSecs`；带 `partialFilterExpression` 的、时间序列和聚簇集合的留空。
+- `detail` 时每个 TTL 索引先 `explain('queryPlanner')`（不执行），计划是有界的索引扫描才取最早的一条：multikey 的索引不能按索引顺序排序，要读完整个日期范围（实测），不取；hidden 的不能 hint（4.4、8.0 实测），不取；带 `partialFilterExpression` 的用 `$and` 合进条件再取；时间序列和聚簇集合（过期设在集合上）留空。没取的在最后写出原因。
+- `interval` 只多取一次 `serverStatus().metrics.ttl`，不重复遍历索引；`detail` 和 `interval` 一起用时，先遍历索引（`oldest` 是开始时的样子），再等够时间。`deleted/s` 是整个实例的删除速率，不能据此判断是哪个集合在删、哪个集合积压。增量是 0 就写 0，并说明这段时间没观察到删除，不代表没有积压或 TTL 线程卡住；`interval` 比 `ttlMonitorSleepSecs` 短时，这段时间可能一轮都没碰上，另有说明。
+- 开销：列 TTL 索引要逐个集合看（L3，受压力保护、`maxColls`、`budgetMs` 限制）；`interval` 只多一次 `serverStatus`。
 - 从节点不自己删，过期的文档跟着主节点的删除一起复制过来。
 
 ### mt.log()：最近的日志
