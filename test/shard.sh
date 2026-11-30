@@ -93,6 +93,7 @@ msh "$name-mongos" --eval "
   db.getSiblingDB('crm').contacts.insertOne({ n: 1 });
   if (db.getSiblingDB('config').databases.findOne({ _id: 'crm' }).primary !== 'sh2') a.runCommand({ movePrimary: 'crm', to: 'sh2' });
   a.runCommand({ addShardToZone: 'sh2', zone: 'EU' });
+  sh.disableBalancing('shop.events');   // mt.balancer() / mt.shards() 的 noBalance
 " >/dev/null
 
 msh "$name-mongos" "$script"

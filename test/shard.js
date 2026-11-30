@@ -25,14 +25,26 @@ run('mt.shards', function () { mt.shards(); }, [
 run('mt.shards distribution', function () {
   var out = capOut(function () { mt.shards({ showCmd: false }); });
   // shop.orders：按 100 / 200 / 300 切成 4 块，两块移到了 sh2
-  print(/\| shop\.orders \| \{customerId: 1\} \|\s+4 \| sh1 2[^|]*sh2 2/.test(out) ? 'orders 4 chunks, 2 / 2' : out);
+  print(/\| shop\.orders \| \{customerId: 1\} \|(?: +\|)?\s+4 \| sh1 2[^|]*sh2 2/.test(out) ? 'orders 4 chunks, 2 / 2' : out);
   print(/\| size /.test(out) === hasDist ? 'size column right' : out);
   // 分片表里各分片的块数加起来，等于集合表里的总块数。哈希分片的初始块有几个、放在哪个分片因版本而异，不检查具体数字
-  var bySh = 0, byColl = 0, re1 = /\| sh\d +\| [^|]+\|[^|]*\|[^|]*\|\s+(\d+) \|/g, re2 = /\| shop\.\w+ +\| [^|]+\|\s+(\d+) \|/g, mm;
+  var bySh = 0, byColl = 0, re1 = /\| sh\d +\| [^|]+\|[^|]*\|[^|]*\|\s+(\d+) \|/g, re2 = /\| shop\.\w+ +\| [^|]+\|(?: *(?:true)? *\|)?\s+(\d+) \|/g, mm;
   while ((mm = re1.exec(out))) bySh += Number(mm[1]);
   while ((mm = re2.exec(out))) byColl += Number(mm[1]);
   print(bySh > 0 && bySh === byColl ? 'chunk totals match' : 'shards ' + bySh + ' colls ' + byColl + '\n' + out);
 }, ['orders 4 chunks, 2 / 2', 'size column right', 'chunk totals match']);
+// 倾斜：sh3 在排空，只算 sh1、sh2（2 / 3）；6.0.3 起有数据量和文档数两行，之前只有块数一行和说明。
+// shop.events 在 shard.sh 里 sh.disableBalancing 了：集合表的 noBalance 列
+run('mt.shards skew', function () {
+  var out = capOut(function () { mt.shards({ showCmd: false }); });
+  print(/(^|\n) *skew\.chunks: max\/min [\d.]+，max\/avg [\d.]+（2 \/ 3 个分片）/.test(out) ? 'chunks skew' : out);
+  if (hasDist) print(/(^|\n) *skew\.size: max\/min [\d.]+，max\/avg [\d.]+（2 \/ 3 个分片）/.test(out) && /(^|\n) *skew\.docs: max\/min [\d.∞]+，max\/avg [\d.]+（2 \/ 3 个分片）/.test(out) &&
+    /\| sizeSkew \|/.test(out) && /6\.0\.3 起均衡器按数据量均衡/.test(out) ? 'size skew' : out);
+  else print(!/skew\.size/.test(out) && /\| chunkSkew \|/.test(out) && /这个版本没有 \$shardedDataDistribution/.test(out) ? 'size skew' : out);
+  print(/注意：skew 只算没在排空的分片（2 \/ 3 个）/.test(out) && /注意：skew 是数据分布：/.test(out) ? 'skew notes' : out);
+  print(/\| shop\.events +\| \{_id: hashed\} +\| true +\|/.test(out) && /\| noBalance \|/.test(out) ? 'noBalance column' : out);
+  print(/(^|\n) *balancer: off\n/.test(out) && /(^|\n) *inRound: false\n/.test(out) ? 'balancer state' : out);
+}, ['chunks skew', 'size skew', 'skew notes', 'noBalance column', 'balancer state']);
 // 压力保护：mongos 上没有缓存和票据，写在 unknown 里（锁队列 8.0 起有 mongos 自己的）；只看一个库（L2）的不拦
 run('mt.shards pressure guard', function () {
   var out = capOut(function () { mt.shards({ thresholds: { conns: [0, 0] } }); });
@@ -96,7 +108,10 @@ run('mt.balancer', function () {
     print(new RegExp('\\| shop\\.orders \\| sh1 +\\| sh2 \\| ' + r + ' +\\| +1000 \\| [^|]+\\| +\\d+ \\| success \\|').test(out) ? r + ' success' : r + ': ' + out);
   });
   print(/注意：均衡器关着/.test(out) && !/没有成功/.test(out) ? 'notes' : out);
-}, ['header', 'title', '200 → 300 success', '300 → MaxKey success', 'notes']);
+  // 三件事分开：mode、这一刻在不在一轮均衡里、config.migrations 的记录数；noBalance 的集合单独一节
+  print(/(^|\n) *balancer: off\n/.test(out) && /(^|\n) *inRound: false\n/.test(out) && /(^|\n) *migrationRecords: 0\n/.test(out) && /(^|\n) *noBalance: 1\n/.test(out) ? 'state lines' : out);
+  print(/── 不参与自动均衡的集合（noBalance）──\n[\s\S]*\| shop\.events \| \{_id: hashed\} \|/.test(out) && /注意：noBalance 的集合均衡器不会自动搬它们的块/.test(out) ? 'noBalance section' : out);
+}, ['header', 'title', '200 → 300 success', '300 → MaxKey success', 'notes', 'state lines', 'noBalance section']);
 run('mt.balancer filters', function () {
   var out = capOut(function () { mt.balancer('crm', { showCmd: false }); });
   print(/migrations: 0/.test(out) && /最近 24 小时没有迁移/.test(out) ? 'crm none' : out);

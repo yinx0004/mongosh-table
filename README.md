@@ -982,12 +982,15 @@ mt.digest({source: 'log'})                // 只看慢日志（默认有 profile
 | 字段 | 说明 |
 |---|---|
 | `records` / `groups` / `totalMs`（表头） | 统计到几条记录、汇总成几组、合计耗时（毫秒） |
-| `ns` / `op` / `shape` | 集合、操作（`update`、`delete`、`find`、`aggregate`、`findAndModify` 等）、条件的形状（值换成 `?`） |
+| `ns` / `op` / `shape` | 集合、操作（`update`、`delete`、`find`、`aggregate`、`findAndModify` 等；删文档的 `findAndModify` 单独算 `findAndModify(remove)`）、条件的形状（值换成 `?`） |
 | `sort` / `stages` | `find`、`findAndModify` 的 `sort`；`aggregate` 各阶段的名字。和 `shape` 一起算写法，不同的分开 |
 | `count` / `getMores` | 几次，其中几次是 `getMore`：`getMore` 算到开游标的那条命令的写法上 |
 | `share%` / `totalMs` / `avgMs` / `p95Ms` / `maxMs` | 占统计到的总耗时多少、合计、平均、95% 的不超过多少、最长，毫秒 |
 | `avgKeys` / `avgDocs` / `avgReturned` | 平均每次扫描的索引键、文档，返回几条 |
-| `docsPerReturned` | 扫描的文档 ÷ 返回的条数（只算读），大说明索引不合适 |
+| `keysPerReturned` / `docsPerReturned` | 读操作：Σ扫描的索引键 / 文档 ÷ Σ返回的条数，返回 0 条的也算在里面，合计返回 0 条时是 `—`；大说明索引不合适。`aggregate` 返回的是管道的输出，`count`、`distinct` 没有返回条数，不算 |
+| `keysPerMatched` / `docsPerMatched` | 写操作：同上，分母是匹配的条数（`update`、`findAndModify` 用 `nMatched`，`delete`、`findAndModify(remove)` 用 `ndeleted`）；upsert 插入的不算 |
+| `zeroResultOps` | 其中返回或匹配 0 条的次数 |
+| `sortStage%` | `find`、`aggregate`、`findAndModify` 里计划有阻塞排序（SORT）阶段的比例 |
 | `writeConflicts` / `errors` | 写冲突合计；失败的错误名和次数 |
 | `plan` / `app` | 用的计划（`planSummary`，多个的按次数排）、客户端 |
 
@@ -996,73 +999,80 @@ mt.digest({source: 'log'})                // 只看慢日志（默认有 profile
 ```
 > mt.digest('shop', {limit: 3})
 -- each db: system.profile.find().sort({$natural: -1}).limit(...)
-records: 602
+records: 271
  groups: 5
-totalMs: 21628
+totalMs: 12720
 
 ── 最近 60 分钟记下来的操作，按集合、操作和写法汇总 ──
 *************************** 1. row ***************************
              ns: shop.orders
              op: find
-          shape: {status: ?, customerId: {$gte: ?, $lt: ?}}
-          count: 384
-       getMores: 384
-         share%: 44
-        totalMs: 9524
-          avgMs: 24.8
-          p95Ms: 40
-          maxMs: 75
-        avgKeys: 29540.3
-        avgDocs: 29540.3
-    avgReturned: 12891.1
-docsPerReturned: 2.3
-           plan: IXSCAN { customerId: 1 }
-            app: order-api
-*************************** 2. row ***************************
-             ns: shop.orders
-             op: find
           shape: {status: ?, amount: {$gt: ?}}
            sort: {createdAt: -1}
-          count: 170
-         share%: 29.2
-        totalMs: 6322
-          avgMs: 37.2
-          p95Ms: 63
-          maxMs: 148
+          count: 206
+         share%: 56
+        totalMs: 7119
+          avgMs: 34.6
+          p95Ms: 56
+          maxMs: 296
         avgKeys: 37500
         avgDocs: 37500
     avgReturned: 50
+keysPerReturned: 750
 docsPerReturned: 750
+     sortStage%: 100
            plan: IXSCAN { status: 1 }
             app: admin-ui
-*************************** 3. row ***************************
+*************************** 2. row ***************************
              ns: shop.orders
              op: aggregate
           shape: {day: {$gte: ?}}
          stages: $match, $group
-          count: 27
-         share%: 20.7
-        totalMs: 4474
-          avgMs: 165.7
-          p95Ms: 251
-          maxMs: 257
-        avgKeys: 98148.1
-        avgDocs: 98148.1
+          count: 33
+         share%: 30.6
+        totalMs: 3886
+          avgMs: 117.8
+          p95Ms: 224
+          maxMs: 232
+        avgKeys: 104393.9
+        avgDocs: 104393.9
     avgReturned: 4
-docsPerReturned: 24537
+keysPerReturned: 26098.5
+docsPerReturned: 26098.5
+     sortStage%: 0
            plan: IXSCAN { day: 1 }
             app: report-job
+*************************** 3. row ***************************
+            ns: shop.orders
+            op: update
+         shape: {status: ?, day: {$lt: ?}}
+         count: 22
+        share%: 10.1
+       totalMs: 1280
+         avgMs: 58.2
+         p95Ms: 103
+         maxMs: 114
+       avgKeys: 37500
+       avgDocs: 37500
+keysPerMatched: 4.6
+docsPerMatched: 4.6
+          plan: IXSCAN { status: 1 }
+           app: batch-job
 3 rows in set  (共 5 行，只显示前 3 行)
-注意：来源：profiler（shop (level 1, slowms 20)），倒着读了 602 条，其中 602 条在这段时间里，最早的是 2026-11-29 02:58:30.101
+注意：来源：profiler（shop (level 1, slowms 20)），倒着读了 271 条，其中 271 条在这段时间里，最早的是 2026-11-30 01:53:53.332
+注意：有的写法用了不止一个计划（plan 列里逗号隔开）：条件里的值不同走了不同的索引，或者计划缓存换过计划，用 mt.planCache() 看
+注意：放大倍数是 Σ扫描 ÷ Σ分母：读按返回的条数（…PerReturned），写按匹配的条数（…PerMatched，update 和 findAndModify 用 nMatched，delete 用 ndeleted），返回 0 条的也算在里面，分母合计是 0 写 —；zeroResultOps 是其中返回或匹配 0 条的次数。aggregate 的返回条数是管道的输出，不等于匹配的文档数，count、distinct 没有返回条数不算，所以只在同一种操作里比，不是统一的效率评分；这些也只代表记下来的慢样本，慢的往往扫得更多
+注意：sortStage% 是计划里有阻塞排序（SORT）阶段的样本比例（find、aggregate、findAndModify）：没用上索引的顺序，要先取齐再排；数据多时可能落盘（usedDisk），看能不能建一个带排序字段的索引
 注意：只统计 profiler / 慢日志记下来的操作：慢于 slowms（现在是 20 毫秒）的，还受 sampleRate、filter 影响。totalMs 不是整台的负载，快但次数很多的操作不在这里，用 mt.cmdstats()、mt.top() 看
 ```
 
-- 第一行是 `order-api` 的范围查询，记下来的 384 条全是 `getMore`：查询本身不到 20 ms，没被记下来，取后面的结果加起来花了 9.5 秒，占 44%，每个 `getMore` 返回将近 13000 条。要看的是这个查询为什么要拿这么多数据。
-- 第二行是 `admin-ui`：用 `{status: 1}` 扫 37500 条才返回 50 条，再在内存里排序。建 `{status: 1, createdAt: -1}` 的索引，就能按顺序读、读够 50 条就停。
-- 第三行是报表的聚合，平均 166 ms、p95 251 ms，每次扫将近 10 万条，只返回 4 组。
+- 第一行是 `admin-ui`：用 `{status: 1}` 扫 37500 条才返回 50 条（`keysPerReturned` 750），`sortStage%` 是 100，每次都要先取齐再排序。建 `{status: 1, createdAt: -1}` 的索引，就能按顺序读、读够 50 条就停。
+- 第二行是报表的聚合，平均 118 ms、p95 224 ms，每次扫 10 万多条，只返回 4 组。`aggregate` 返回的是分组结果，放大倍数大是这类报表本来的样子，只和同一个聚合自己比。
+- 第三行是 `batch-job` 的 `updateMany`：每匹配一条要扫 4.6 个索引键，`{status: 1}` 过滤不了 `day` 的条件；`{status: 1, day: 1}` 的索引能直接定位到要改的文档。
 
 - **只读**：读 `system.profile`（按 `$natural` 倒着读，有上限）和 `getLog`，来源规则同 `mt.conflicts()`，一次只用一个，不重复计数；不打开 profiler，不改日志级别。
 - **只统计记下来的**：慢于 `slowms` 的操作，还受 `sampleRate`、`filter` 影响，表下写明现在的 `slowms`。`totalMs` 不是整台的负载，快但次数很多的操作看 `mt.cmdstats()`、`mt.top()`。`sampleRate` 小于 1 时 `count`、`totalMs` 跟着偏小，表下会提示。
+- **放大倍数**：读按返回的条数，写按匹配的条数，都是 Σ ÷ Σ，返回 0 条的也算（它们的扫描成本不能丢）；字段缺的样本不当 0。`sortStage%` 只算 `find`、`aggregate`、`findAndModify` 的非 `getMore` 样本：3.6～8.0 实测这三种没有排序阶段时不记 `hasSortStage`。只在同一种操作里比，不是统一的效率评分。
 - **写法只看结构**：`{status: 'A'}` 和 `{status: 'B'}` 是一种。分组看的是条件的结构、`sort` 和 `aggregate` 各阶段的名字；`limit`、projection、`hint`、`collation` 不分开，所以 `limit(10)` 和 `limit(100000)` 在同一组，组内差别大时 `p95Ms`、`maxMs` 会比 `avgMs` 大很多。同一种写法用了不止一个计划时表下有提示（条件里的值不同走了不同的索引，或者计划缓存换过计划）。
 - **慢日志的限制**：`getLog` 只有最近的 1024 行左右，忙的时候覆盖不了 60 分钟，实际覆盖到哪里看表下的来源说明。4.4 之前 `getLog` 每行只留前 512 个字符（4.2 是 1024 个），慢操作的耗时在行尾，被截断的行算不了，表下写明有几行；实测 4.0 上带锁信息的 aggregate、`getMore` 行也常常超过 512 个字符，这些版本上最好用 profiler。
 - 只能连 mongod。
@@ -2617,24 +2627,30 @@ mt.shards('shop')    // 只看一个库的分片集合，也可以传 db 对象
 
 | 字段 | 说明 |
 |---|---|
-| 表头 | `balancer`（均衡器的模式，正在做一轮时会注明）、`activeWindow`（设了均衡时间窗才有）、`chunkSizeMB`（设过才有）、分片数、分片集合数 |
+| 表头 | `balancer`（均衡器的模式：`full` 开着，`off` 关着）、`inRound`（这一刻是不是在一轮均衡里）、`activeWindow`（设了均衡时间窗才有）、`chunkSizeMB`（设过才有）、分片数、分片集合数 |
+| `skew.size` / `docs` / `chunks` | 各分片的数据量、文档数（6.0.3 起）、块数的 max/min 和 max/avg，括号里是参与统计的分片数（排空中的不算）；拿不准时写 `UNKNOWN`，全是 0 时写 `—` |
 | 分片：`shard` / `host` | 分片名、副本集地址 |
 | `draining` | `true`：removeShard 之后正在排空 |
 | `zones` | 分片所在的区域 |
 | `chunks` / `size` | 这个分片上的块数；数据量（6.0.3 起，来自 `$shardedDataDistribution`） |
 | `primaryFor` | 哪些库的主分片是它（没分片的集合都放在主分片上） |
-| 分片的集合：`ns` / `key` / `unique` | 集合、分片键、是否唯一 |
+| 分片的集合：`ns` / `key` / `unique` / `noBalance` | 集合、分片键、是否唯一、是否关了自动均衡（`sh.disableBalancing`） |
 | `chunks` / `distribution` | 总块数；每个分片上几块（6.0.3 起括号里是数据量） |
+| `sizeSkew` / `chunkSkew` | 这个集合在各分片上的 max/avg：6.0.3 起按数据量，之前按块数 |
 | `jumbo` / `orphans` | jumbo 块的个数；孤儿文档数（6.0.3 起，迁移后还没删掉的） |
 
-下面是 3 个分片的集群：均衡器关着，`sh3` 在排空，`shop.orders` 刚把两块迁到 `sh2`，`sh1` 上还留着 2000 条等着清理的孤儿文档：
+下面是 MongoDB 7.0、3 个分片的集群：均衡器关着，`sh3` 在排空，`shop.orders` 刚把两块迁到 `sh2`，`sh1` 上还留着 2000 条等着清理的孤儿文档，`shop.events` 关了自动均衡：
 
 ```
 > mt.shards()
 -- listShards, balancerStatus, config.settings / databases / collections / chunks, $shardedDataDistribution
           balancer: off
+           inRound: false
             shards: 3
 shardedCollections: 2
+         skew.size: max/min 1，max/avg 1（2 / 3 个分片）
+         skew.docs: max/min 1，max/avg 1（2 / 3 个分片）
+       skew.chunks: max/min 1.5，max/avg 1.2（2 / 3 个分片）
 
 ── 分片 ──
 +-------+------------------+----------+-------+--------+----------+------------+
@@ -2647,19 +2663,22 @@ shardedCollections: 2
 3 rows in set
 
 ── 分片的集合 ──
-+-------------+-----------------+--------+------------------------------------+---------+
-| ns          | key             | chunks | distribution                       | orphans |
-+-------------+-----------------+--------+------------------------------------+---------+
-| shop.orders | {customerId: 1} |      4 | sh1 2 (134.8 KB), sh2 2 (134.8 KB) | 2000    |
-| shop.events | {_id: hashed}   |      6 | sh1 2 (29 B), sh2 4 (58 B)         |         |
-+-------------+-----------------+--------+------------------------------------+---------+
++-------------+-----------------+-----------+--------+------------------------------------+----------+---------+
+| ns          | key             | noBalance | chunks | distribution                       | sizeSkew | orphans |
++-------------+-----------------+-----------+--------+------------------------------------+----------+---------+
+| shop.orders | {customerId: 1} |           |      4 | sh1 2 (134.8 KB), sh2 2 (134.8 KB) |        1 | 2000    |
+| shop.events | {_id: hashed}   | true      |      6 | sh1 2 (29 B), sh2 4 (58 B)         |     1.33 |         |
++-------------+-----------------+-----------+--------+------------------------------------+----------+---------+
 2 rows in set
 注意：均衡器关着：块不会自动迁移，各分片的数据可能越来越不均匀；sh.startBalancer() 打开
 注意：sh3 正在排空（removeShard 之后）：块迁走之前不能删掉；均衡器关着时不会迁
+注意：skew 只算没在排空的分片（2 / 3 个）：排空中的分片正在把数据迁走，算进去会把最小值拉低
+注意：skew 是数据分布：只算分片集合、不含孤儿文档，没考虑 zone 的放置要求；size 是未压缩的逻辑数据量（ownedSizeBytes），不是磁盘占用。它不代表读写负载倾斜，也不代表均衡器有故障，这里不判断是否异常；集合表里的 sizeSkew / chunkSkew 是这个集合的 max/avg。6.0.3 起均衡器按数据量均衡，块数不均是正常的
 ```
 
 - 这些情况会在最后提示：均衡器关着；有分片正在排空；有 jumbo 块。
-- 6.0.3 起均衡器按各分片的数据量平衡，不再按块数，所以块数不均匀不一定有问题，看 `size`。
+- 6.0.3 起均衡器按各分片的数据量平衡，不再按块数，所以块数不均匀不一定有问题，看 `size` 和 `skew.size`。
+- `skew` 只说数据怎么分布：只算分片集合、不含孤儿文档，`size` 是未压缩的逻辑数据量（`ownedSizeBytes`），不是磁盘占用；没考虑 zone 的放置要求，也不代表读写负载倾斜或均衡器有故障，这里不判断是否异常。分片不在 `$shardedDataDistribution` 的结果里、`config.chunks` 里它也没有这个集合的块时算 0，其余拿不准的写 `UNKNOWN`。
 - 块和集合的对应：5.0 起按 uuid，之前按 ns，两种都能处理。
 - 只能连 mongos；连的是 mongod 时只打印一行说明。
 
@@ -2677,7 +2696,8 @@ mt.balancer({hours: 168, n: 0})    // 最近 7 天的全部迁移
 
 | 字段 | 说明 |
 |---|---|
-| 表头 | `balancer`（均衡器的模式）、`activeWindow`（设了均衡时间窗才有）、`rounds`（这段时间的均衡轮次和迁了几块，`config.actionlog` 里有记录才显示）、`migrations`（迁移次数，成功几次、失败几次） |
+| 表头 | `balancer`（均衡器的模式：`full` 开着，`off` 关着）、`inRound`（这一刻是不是在一轮均衡里）、`activeWindow`（设了均衡时间窗才有）、`rounds`（这段时间的均衡轮次和迁了几块，`config.actionlog` 里有记录才显示）、`migrations`（迁移次数，成功几次、失败几次）、`migrationRecords`（`config.migrations` 里的记录数）、`noBalance`（关了自动均衡的集合数） |
+| 不参与自动均衡的集合 | `config.collections` 里 `noBalance: true` 的集合和分片键（没有就不显示） |
 | 正在迁移 | `config.migrations` 里正在进行的迁移（没有就不显示） |
 | `time` | 迁移结束的时间 |
 | `from` / `to` | 源分片、目标分片 |
@@ -2686,31 +2706,44 @@ mt.balancer({hours: 168, n: 0})    // 最近 7 天的全部迁移
 | `ms` | 从开始到结束花了多少毫秒 |
 | `result` | `success`；`aborted`（没成功）；有错误信息时附在后面 |
 
-下面是 MongoDB 7.0：`shop.orders` 的两块刚迁到 `sh2`，又手动往正在排空的 `sh3` 迁一块，被中止了：
+下面是 MongoDB 7.0：`shop.orders` 的两块刚迁到 `sh2`，又手动往正在排空的 `sh3` 迁一块，被中止了；`shop.events` 关了自动均衡：
 
 ```
 > mt.balancer()
--- balancerStatus; config.settings / migrations / actionlog / changelog
-  balancer: off
-migrations: 3 (success 2, failed 1)
+-- balancerStatus; config.settings / migrations / actionlog / changelog / collections {noBalance: true}
+        balancer: off
+         inRound: false
+      migrations: 3 (success 2, failed 1)
+migrationRecords: 0
+       noBalance: 1
+
+── 不参与自动均衡的集合（noBalance）──
++-------------+---------------+
+| ns          | key           |
++-------------+---------------+
+| shop.events | {_id: hashed} |
++-------------+---------------+
+1 row in set
 
 ── 最近 24 小时的迁移 ──
 +-------------------------+-------------+------+-----+--------------+------+---------+-----+---------+
 | time                    | ns          | from | to  | range        | docs | size    | ms  | result  |
 +-------------------------+-------------+------+-----+--------------+------+---------+-----+---------+
-| 2026-11-24 01:04:03.747 | shop.orders | sh1  | sh3 | 100 → 200    |      |         | 226 | aborted |
-| 2026-11-24 01:03:59.035 | shop.orders | sh1  | sh2 | 300 → MaxKey | 1000 | 68.2 KB | 174 | success |
-| 2026-11-24 01:03:58.848 | shop.orders | sh1  | sh2 | 200 → 300    | 1000 | 68.2 KB | 275 | success |
+| 2026-11-30 01:55:32.152 | shop.orders | sh1  | sh3 | 100 → 200    |      |         | 227 | aborted |
+| 2026-11-30 01:55:18.909 | shop.orders | sh1  | sh2 | 300 → MaxKey | 1000 | 68.2 KB | 200 | success |
+| 2026-11-30 01:55:18.694 | shop.orders | sh1  | sh2 | 200 → 300    | 1000 | 68.2 KB | 312 | success |
 +-------------------------+-------------+------+-----+--------------+------+---------+-----+---------+
 3 rows in set
 注意：均衡器关着：块不会自动迁移，各分片的数据可能越来越不均匀；sh.startBalancer() 打开
+注意：noBalance 的集合均衡器不会自动搬它们的块（sh.disableBalancing），手动 moveChunk 等迁移仍然可以做；数据不均时先确认是不是故意关的，sh.enableBalancing() 恢复
 注意：1 次迁移没有成功：原因在源分片（from）主节点的日志里，搜 moveChunk
 ```
 
 - 读的是 `config.changelog`（`moveChunk.start` / `commit` / `from` / `error`）、`config.actionlog`、`config.migrations` 和 `balancerStatus`。
 - 手动的 `moveChunk` / `moveRange` 也会记在里面，不只是均衡器做的迁移。
 - `config.changelog` 是 200 MB 的固定集合，迁移很多时更早的记录会被覆盖。
-- 这些情况会在最后提示：均衡器关着；有迁移没成功（原因在源分片主节点的日志里）；均衡轮次出错。
+- 这些情况会在最后提示：均衡器关着；均衡器关着但还有迁移记录；有关了自动均衡的集合；有迁移没成功（原因在源分片主节点的日志里）；均衡轮次出错。
+- `balancer`、`inRound`、`migrationRecords` 是三件事，分开写：开着不一定在一轮均衡里，在一轮里也不一定有迁移。`noBalance` 只是均衡器不自动搬这个集合的块，手动 `moveChunk` 等迁移照样能做。
 
 ### mt.dbs()：各库大小
 
@@ -3629,39 +3662,45 @@ mt.engine('cache,checkpoint')   // 只看某几组
 | `journal.syncs` / `written` | 日志刷盘次数、写入的字节数 |
 | `disk.read` / `written` | 存储引擎读写磁盘的字节数 |
 | `handles.data` / `files` | 打开的数据句柄数、文件数 |
+| `thresholds.used` / `dirty` / `updates` / `checkpoint` | 提示用的阈值和来源：`CONFIGURED`（读到的配置，不保证就是生效的值）、`VERSION_DEFAULT`（没读到配置时按版本推定的默认值）、`TOOL_THRESHOLD`（MongoTab 自己的判断线） |
 
-下面是缓存只有 256 MB、一直在批量写入的实例：应用线程也在驱逐页面，最后一行提示了这一点。
+下面是 MongoDB 7.0、缓存只有 256 MB、一直在批量写入的实例：应用线程也在驱逐页面，倒数第二行提示了这一点；`thresholds` 是提示用的阈值，这里没设过，都是按版本推定的默认值。
 
 ```
 > mt.engine()
 -- db.serverStatus().wiredTiger，间隔 1 秒采样两次，带 /s 的是每秒的量
-         cache.max: 256.0 MB
-        cache.used: 192.3 MB (75.1%)
-       cache.dirty: 4.8 MB (1.9%)
-     cache.updates: 4.2 MB (1.6%)
-      cache.read/s: 20.3 KB
-   cache.written/s: 181.4 MB
-   cache.evicted/s: 582.2
-cache.appEvicted/s: 17.8
-  cache.aggressive: false
-  checkpoint.count: 4
-checkpoint.running: false
- checkpoint.lastMs: 124
-  checkpoint.maxMs: 154
-  checkpoint.avgMs: 119
- historyStore.disk: 4.0 KB
-      tickets.read: 0 / 10
-     tickets.write: 1 / 10
-   journal.syncs/s: 9.9
- journal.written/s: 11.4 MB
-       disk.read/s: 23.8 KB
-    disk.written/s: 14.5 MB
-      handles.data: 27
-     handles.files: 16
-注意：应用线程每秒驱逐 17.8 个页面：缓存压力大，请求在帮着腾地方
+            cache.max: 256.0 MB
+           cache.used: 170.0 MB (66.4%)
+          cache.dirty: 23.5 MB (9.2%)
+        cache.updates: 22.7 MB (8.9%)
+         cache.read/s: 14.2 KB
+      cache.written/s: 93.7 MB
+      cache.evicted/s: 575.6
+   cache.appEvicted/s: 13.8
+     cache.aggressive: false
+     checkpoint.count: 0
+   checkpoint.running: false
+    checkpoint.lastMs: 0
+     checkpoint.maxMs: 0
+    historyStore.disk: 0 B
+         tickets.read: 0 / 10
+        tickets.write: 1 / 10
+      journal.syncs/s: 7.9
+    journal.written/s: 5.3 MB
+          disk.read/s: 15.8 KB
+       disk.written/s: 7.2 MB
+         handles.data: 25
+        handles.files: 16
+      thresholds.used: 95% VERSION_DEFAULT
+     thresholds.dirty: 20% VERSION_DEFAULT
+   thresholds.updates: 10% VERSION_DEFAULT，eviction_dirty_trigger 的一半
+thresholds.checkpoint: 60s TOOL_THRESHOLD
+注意：应用线程每秒驱逐 13.8 个页面：缓存压力大，请求在帮着腾地方，花的时间算在请求自己的耗时里；延迟有没有上去看 mt.latency()
+注意：VERSION_DEFAULT 是没读到显式配置时，按版本推定的 WiredTiger 默认值（3.6～8.0 各版本的源码核对过）
 ```
 
-- 这些情况会在最后提示：缓存用到 95%、脏数据到 20%、更新到 10%（4.4 起），这几个是 WiredTiger 默认的触发线（`eviction_trigger`、`eviction_dirty_trigger`、`eviction_updates_trigger`），到了以后处理请求的线程可能要帮忙驱逐，读写可能变慢；采样期间应用线程驱逐了页面；最近一次检查点超过 60 秒（默认的检查点间隔）。
+- 这些情况会在最后提示：缓存、脏数据、更新（4.4 起）到了 WiredTiger 的驱逐触发线（`eviction_trigger`、`eviction_dirty_trigger`、`eviction_updates_trigger`，默认 95%、20%、dirty 的一半），到了以后处理请求的线程可能要帮忙驱逐，读写可能变慢；采样期间应用线程驱逐了页面；最近一次检查点超过 60 秒（默认的检查点间隔）。
+- 阈值来源依次看：运行时 `setParameter` 的 `wiredTigerEngineRuntimeConfig`（只保留最后一次的字符串）；启动配置字符串（`getCmdLineOpts` 的 `storage.wiredTiger.engineConfig.configString`）和 6.0 起的 `wiredTigerEvictionDirtyMaxGB`，两处都设了且不同时都列出来，不说哪个生效。都读到了、都没设、版本是 3.6～8.0 的正式版本时是 `VERSION_DEFAULT`（各版本的 WiredTiger 源码核对过）；读不到或版本没核对过时是 `TOOL_THRESHOLD`。大于 100 的配置值是字节数（可带 `k` / `m` / `g` 等后缀），换算成占缓存上限的比例。`CONFIGURED` 是读到的配置，不保证就是现在生效的值。
 - 到了触发线只说明到了阈值：应用线程实际驱逐了多少页看 `appEvicted`，请求有没有因此变慢看 `mt.latency()`。
 - 带 `/s` 的是两次采样的差除以间隔；`{interval: 0}` 时没有 `/s`，是启动以来的累计值。
 - 8.0 起检查点的统计挪到了 `wiredTiger.checkpoint`，票据挪到了 `serverStatus().queues.execution`，这两处都已经按版本处理。
@@ -3675,7 +3714,7 @@ checkpoint.running: false
 mt.mem()
 ```
 
-上面几行：`memory` 机器内存，`memLimit` 容器限制了内存时的上限，`resident` 常驻内存和 `cacheMax` 缓存上限（括号里是占可用内存的比例），`virtual` 虚拟内存，`connections` 当前连接数。下面的表把常驻内存分成：
+上面几行：`memory` 机器内存，`memLimit` 容器限制了内存时的上限，`limitMinusResident` 容器限制减常驻内存（看得到限制时才有），`resident` 常驻内存和 `cacheMax` 缓存上限（括号里是占可用内存的比例），`virtual` 虚拟内存，`connections` 当前连接数。下面的表把常驻内存分成：
 
 | 行 | 说明 |
 |---|---|
@@ -3687,35 +3726,37 @@ mt.mem()
 
 `share` 是占常驻内存的比例。
 
-下面是 MongoDB 7.0、容器限制 6 GB 内存，灌了约 2.4 GB 数据、又删掉其中一个集合之后：缓存空出来了，常驻内存却没降，多出来的是 tcmalloc 留着的空闲内存，最后一行提示了这一点。
+下面是 MongoDB 7.0、容器限制 6 GB 内存，灌了约 2.4 GB 数据之后：常驻内存九成是缓存；`limitMinusResident` 是 6 GB 减常驻内存，最后一行提示它不是可用内存。
 
 ```
 > mt.mem()
 -- db.serverStatus({tcmalloc: 1}) → mem, tcmalloc, wiredTiger.cache, connections; hostInfo
-     memory: 15.7 GB
-   memLimit: 6.0 GB
-   resident: 2.2 GB (36.5%)
-    virtual: 2.6 GB
-   cacheMax: 2.5 GB (41.7%)
-connections: 5
+            memory: 15.7 GB
+          memLimit: 6.0 GB
+limitMinusResident: 3.9 GB（容器限制 6.0 GB − 常驻 2.1 GB）
+          resident: 2.1 GB (35.4%)
+           virtual: 2.5 GB
+          cacheMax: 2.5 GB (41.7%)
+       connections: 5
 
 ── 常驻内存的去向 ──
 +------------------+----------+-------+------------------------------------------+
 | part             | size     | share | detail                                   |
 +------------------+----------+-------+------------------------------------------+
-| WiredTiger cache | 769.0 MB | 34.3% | 占上限 30.0%，脏数据 0.0%                |
-| other in use     |  69.1 MB |  3.1% | 连接 5 个、查询、排序 / 聚合、索引构建等 |
-| tcmalloc free    |   1.3 GB | 61.6% | 页堆 1.3 GB，各级缓存 4.5 MB             |
-| outside tcmalloc |  22.0 MB |  1.0% | 线程栈、程序代码、分配器元数据等         |
-| released to OS   |   1.1 MB |       | 已还给系统，不占物理内存                 |
+| WiredTiger cache |   1.9 GB | 90.7% | 占上限 77.1%，脏数据 2.5%                |
+| other in use     |      0 B |  0.0% | 连接 5 个、查询、排序 / 聚合、索引构建等 |
+| tcmalloc free    | 168.6 MB |  7.8% | 页堆 155.9 MB，各级缓存 12.8 MB          |
+| outside tcmalloc |  69.1 MB |  3.2% | 线程栈、程序代码、分配器元数据等         |
+| released to OS   |  36.0 KB |       | 已还给系统，不占物理内存                 |
 +------------------+----------+-------+------------------------------------------+
 5 rows in set
-注意：tcmalloc 手里有 1.3 GB 空闲内存没还给系统（占 61.6%）：常见于删了大量数据、跑过大查询或连接数突增之后，常驻内存看着大但不是泄漏；归还的快慢由参数 tcmallocReleaseRate 控制
+注意：limitMinusResident 不是系统实际可用的内存：同一个容器里还可能有别的进程和页缓存，内存也可能被别的东西占着
 ```
 
 - 执行的是 `serverStatus({tcmalloc: 1})` 和 `hostInfo`。8.0 起用的是新版 tcmalloc，字段名不同，这里都换算成同样几项。
-- 可用内存：容器限制了内存时按限制算，否则按机器内存；4.4 之前看不到容器的限制。
-- 这些情况会在最后提示：常驻内存超过可用内存的 80%；缓存上限超过可用内存的 80%；脏数据超过缓存上限的 20%；tcmalloc 留着超过 1 GB、且超过常驻内存 20% 的空闲；缓存以外的分配超过 1 GB、且超过常驻内存的一半。
+- 可用内存：容器限制了内存时按限制算，否则按机器内存；3.6、4.0 看不到容器的限制（4.2 起看得到），`memLimit` 等于机器内存不说明一定没有限制。
+- `limitMinusResident` 只在看得到容器限制时显示，不是系统实际可用的内存：同一个容器里还有别的进程和页缓存；看不到限制时不按机器内存算剩余。
+- 这些情况会在最后提示：常驻内存超过可用内存的 80%；缓存上限超过可用内存的 80%；脏数据超过缓存上限的 20%（MongoTab 自己的判断线，实际的驱逐阈值看 `mt.engine()`）；tcmalloc 留着超过 1 GB、且超过常驻内存 20% 的空闲；缓存以外的分配超过 1 GB、且超过常驻内存的一半。
 - mongos 上没有 WiredTiger 缓存，只有后面几行。各集合占了多少缓存看 `mt.cache()`。
 
 ### mt.cache()：谁占着缓存

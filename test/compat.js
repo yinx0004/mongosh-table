@@ -963,6 +963,32 @@ run('mt.engine versions', function () {
   print(/checkpoint\.running:/.test(out) === !v8 ? 'running right' : out);
   print(/\/s:/.test(out) ? out : 'totals, no /s');
 }, ['updates/history store right', 'running right', 'totals, no /s', ]);
+// mt.engine 的阈值来源：官方镜像什么都没设是 VERSION_DEFAULT；运行时 setParameter 设了 dirty 是 CONFIGURED，updates（4.4 起）跟着是它的一半；
+// 启动配置字符串、字节数、读不到、认不出来用 _cmdline / _params 注入
+run('mt.engine thresholds', function () {
+  var a = db.getSiblingDB('admin'), num = function (v) { return v != null && v.toNumber ? v.toNumber() : Number(v); };
+  var base = capOut(function () { mt.engine({ interval: 0, cols: 'thresholds', showCmd: false }); });
+  print(/(^|\n) *thresholds\.used: 95% VERSION_DEFAULT\n/.test(base) && /(^|\n) *thresholds\.dirty: 20% VERSION_DEFAULT\n/.test(base) &&
+    /(^|\n) *thresholds\.checkpoint: 60s TOOL_THRESHOLD\n/.test(base) && (!hideOk || /(^|\n) *thresholds\.updates: 10% VERSION_DEFAULT，eviction_dirty_trigger 的一半\n/.test(base)) &&
+    /注意：VERSION_DEFAULT 是没读到显式配置时/.test(base) ? 'version default' : base);
+  a.runCommand({ setParameter: 1, wiredTigerEngineRuntimeConfig: 'eviction_dirty_trigger=30' });
+  var rt = capOut(function () { mt.engine({ interval: 0, cols: 'thresholds', showCmd: false }); });
+  a.runCommand({ setParameter: 1, wiredTigerEngineRuntimeConfig: 'eviction_dirty_trigger=20' });
+  print(/(^|\n) *thresholds\.dirty: 30% CONFIGURED（运行时 setParameter）\n/.test(rt) && (!hideOk || /(^|\n) *thresholds\.updates: 15% CONFIGURED（运行时 setParameter），eviction_dirty_trigger 的一半\n/.test(rt)) &&
+    /注意：CONFIGURED 是读到的配置，不保证就是现在生效的值[^\n]*；现在的 wiredTigerEngineRuntimeConfig 不是空的/.test(rt) ? 'runtime' : rt);
+  var cmax = num(db.serverStatus().wiredTiger.cache['maximum bytes configured']), pct = Math.round(1073741824 * 100 / cmax * 10) / 10;
+  var opts = function (cs, p) { return { interval: 0, cols: 'thresholds', showCmd: false, _cmdline: { storage: { wiredTiger: { engineConfig: { configString: cs } } } }, _params: p }; };
+  var st = capOut(function () { mt.engine(opts('cache_size=2G,eviction_trigger=90,eviction_dirty_trigger=1GB', { ok: 1, wiredTigerEngineRuntimeConfig: '', wiredTigerEvictionDirtyMaxGB: 0 })); });
+  print(/(^|\n) *thresholds\.used: 90% CONFIGURED（启动配置字符串）\n/.test(st) && new RegExp('(^|\\n) *thresholds\\.dirty: ' + pct + '% CONFIGURED（启动配置字符串）\\n').test(st) ? 'startup, bytes' : pct + '\n' + st);
+  var nr = capOut(function () { mt.engine(opts('', { ok: 0, errmsg: 'not authorized' })); });
+  print(/(^|\n) *thresholds\.used: 95% TOOL_THRESHOLD\n/.test(nr) && /注意：TOOL_THRESHOLD 是 MongoTab 自己的判断线，不一定是 WiredTiger 的实际阈值：读不到 getParameter/.test(nr) ? 'unreadable' : nr);
+  var bad = capOut(function () { mt.engine(opts('eviction_trigger=lots', { ok: 1, wiredTigerEngineRuntimeConfig: '', wiredTigerEvictionDirtyMaxGB: 0 })); });
+  print(/(^|\n) *thresholds\.used: 95% TOOL_THRESHOLD（配置值认不出来）\n/.test(bad) && /(^|\n) *thresholds\.dirty: 20% VERSION_DEFAULT\n/.test(bad) ? 'unparsed' : bad);
+  if (Number(db.version().split('.')[0]) >= 6) {   // 6.0 起 wiredTigerEvictionDirtyMaxGB；和启动配置字符串都设了、值不同：都列出来，不说哪个生效
+    var cf = capOut(function () { mt.engine(opts('eviction_dirty_trigger=25', { ok: 1, wiredTigerEngineRuntimeConfig: '', wiredTigerEvictionDirtyMaxGB: 1 })); });
+    print(new RegExp('(^|\\n) *thresholds\\.dirty: CONFIGURED：25%（启动配置字符串），' + pct + '%（wiredTigerEvictionDirtyMaxGB），两处都设了，没核实哪个生效\\n').test(cf) ? 'conflict' : cf);
+  } else print('conflict');
+}, ['version default', 'runtime', 'startup, bytes', 'unreadable', 'unparsed', 'conflict']);
 // mt.qstats：查询效率计数；全表扫描 4.4 起，排序落盘和计划缓存 7.0 起，maxTimeMS 8.0 起
 var vmaj = Number(db.version().split('.')[0]), v44 = hideOk;
 run('mt.qstats', function () { mt.qstats(); }, [
@@ -1240,6 +1266,33 @@ run('mt.digest injected', function () {
   var none = capOut(function () { mt.digest({ showCmd: false, _recs: [] }); });
   print(none.indexOf('最近 60 分钟没有记下来的操作') >= 0 ? 'ok none' : none);
 }, ['ok head', 'ok find', 'ok sort update', 'ok order', 'ok notes', 'ok log rows', 'ok log notes', 'ok none']);
+// mt.digest 放大倍数：读按返回条数、写按匹配条数（delete、findAndModify(remove) 按删掉的条数），Σ ÷ Σ，返回 0 条的也算；
+// 字段缺的不当 0；upsert 插入的不算；count 没有返回条数不算。sortStage% 只算 find、aggregate、findAndModify
+run('mt.digest ratios', function () {
+  var now = new Date(), rec = function (ms, op, cmd, x) { return Object.assign({ ts: now, ns: 'shop.o', op: op, command: cmd, millis: ms }, x); };
+  var recs = [
+    rec(100, 'query', { find: 'o', filter: { a: 1 } }, { keysExamined: 10, docsExamined: 10, nreturned: 2, hasSortStage: true }),
+    rec(90, 'query', { find: 'o', filter: { a: 2 } }, { keysExamined: 20, docsExamined: 20, nreturned: 0 }),
+    rec(80, 'query', { find: 'o', filter: { a: 3 } }, { keysExamined: 5, nreturned: 5 }),                 // 没有 docsExamined：只进 keys 的比例
+    rec(70, 'query', { find: 'o', filter: { z: 1 } }, { keysExamined: 4, docsExamined: 4, nreturned: 0 }),
+    rec(60, 'update', { q: { b: 1 }, u: { $set: { c: 1 } } }, { keysExamined: 8, docsExamined: 8, nMatched: 4, nModified: 4 }),
+    rec(55, 'update', { q: { b: 2 }, u: { $set: { c: 1 } }, upsert: true }, { keysExamined: 0, docsExamined: 0, nMatched: 0, nModified: 0, upsert: true }),
+    rec(50, 'remove', { q: { d: 1 }, limit: 0 }, { keysExamined: 6, docsExamined: 6, ndeleted: 2 }),
+    rec(40, 'command', { findAndModify: 'o', query: { k: 1 }, sort: { t: 1 }, remove: true }, { keysExamined: 20, docsExamined: 20, ndeleted: 1, hasSortStage: true }),
+    rec(30, 'command', { findAndModify: 'o', query: { k: 1 }, sort: { t: 1 }, update: { $set: { y: 1 } } }, { keysExamined: 3, docsExamined: 3, nMatched: 1, nModified: 1 }),
+    rec(20, 'command', { count: 'o', query: { e: 1 } }, { keysExamined: 5, docsExamined: 0 })
+  ];
+  var cols = ['op', 'shape', 'count', 'keysPerReturned', 'docsPerReturned', 'keysPerMatched', 'docsPerMatched', 'zeroResultOps', 'sortStage%'];
+  var out = capOut(function () { mt.digest({ showCmd: false, table: true, cols: cols, _recs: recs }); });
+  print(/\| find +\| \{a: \?\} +\| +3 \| +5 \| +15 \| +\| +\| +1 \| +33\.3 \|/.test(out) ? 'ok read' : out);
+  print(/\| find +\| \{z: \?\} +\| +1 \| +— \| +— \| +\| +\| +1 \| +0 \|/.test(out) ? 'ok zero total' : out);
+  print(/\| update +\| \{b: \?\} +\| +2 \| +\| +\| +2 \| +2 \| +\| +\|/.test(out) && /\| delete +\| \{d: \?\} +\| +1 \| +\| +\| +3 \| +3 \| +\| +\|/.test(out) ? 'ok write' : out);
+  print(/\| findAndModify\(remove\) \| \{k: \?\} +\| +1 \| +\| +\| +20 \| +20 \| +\| +100 \|/.test(out) && /\| findAndModify +\| \{k: \?\} +\| +1 \| +\| +\| +3 \| +3 \| +\| +0 \|/.test(out) ? 'ok findAndModify' : out);
+  print(/\| count +\| \{e: \?\} +\| +1 \| +\| +\| +\| +\| +\| +\|/.test(out) ? 'ok count' : out);
+  print(out.indexOf('注意：放大倍数是 Σ扫描 ÷ Σ分母') >= 0 && out.indexOf('注意：sortStage% 是计划里有阻塞排序（SORT）阶段的样本比例') >= 0 ? 'ok notes' : out);
+  var fm = capOut(function () { mt.digest({ op: 'findAndModify', showCmd: false, table: true, cols: ['op', 'count'], _recs: recs }); });
+  print(/(^|\n) *records: 2\n/.test(fm) && /findAndModify\(remove\)/.test(fm) ? 'ok op filter' : fm);
+}, ['ok read', 'ok zero total', 'ok write', 'ok findAndModify', 'ok count', 'ok notes', 'ok op filter']);
 // mt.rsconf：测试用的单节点副本集，一个成员、一票：没有可选的列，也没有提示
 run('mt.rsconf', function () { mt.rsconf(); }, [
   '-- rs.conf(); rs.status(); db.adminCommand({getDefaultRWConcern: 1})', 'set: rs0', 'version: ', 'protocolVersion: 1', 'chainingAllowed: true',
@@ -1351,6 +1404,14 @@ run('mt.mem', function () {
   print(sum > 99 && sum < 101 || (sum > 0 && sum <= 100.1 && !/outside tcmalloc/.test(out)) ? 'shares add up' : sum + '\n' + out);
   print(/注意：/.test(out) ? out : 'no notes');
 }, ['header', 'resident, cacheMax', 'cache row', 'tcmalloc rows', 'shares add up', 'no notes']);
+// 容器限制 − 常驻内存：看得到限制（memLimitMB 比 memSizeMB 小）才写，两者相等时不写（3.6 / 4.0 看不到容器的限制）
+run('mt.mem limit minus resident', function () {
+  var res = db.serverStatus().mem.resident, num = function (v) { return v != null && v.toNumber ? v.toNumber() : Number(v); };
+  var lim = num(res) + 1024, out = capOut(function () { mt.mem({ showCmd: false, _host: { memSizeMB: 64000, memLimitMB: lim } }); });
+  print(/(^|\n) *limitMinusResident: (1(\.\d+)? GB|10\d\d(\.\d+)? MB)（容器限制 [\d.]+ [GM]B − 常驻 [\d.]+ [KMG]B）\n/.test(out) && /注意：limitMinusResident 不是系统实际可用的内存/.test(out) ? 'limit shown' : out);
+  var eq = capOut(function () { mt.mem({ showCmd: false, _host: { memSizeMB: 64000, memLimitMB: 64000 } }); });
+  print(!/limitMinusResident/.test(eq) && !/memLimit:/.test(eq) ? 'no limit, no line' : eq);
+}, ['limit shown', 'no limit, no line']);
 // 把缓存上限临时调到可用内存的 90%，看提示；测完调回来
 run('mt.mem big cache', function () {
   var a = db.getSiblingDB('admin'), num = function (v) { return v != null && v.toNumber ? v.toNumber() : Number(v); };
