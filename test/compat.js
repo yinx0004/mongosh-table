@@ -1264,6 +1264,19 @@ run('mt.elections', function () {
   var none = capOut(function () { mt.elections({ history: true, hours: 0.0001, showCmd: false }); });   // 最近 0.36 秒
   print(/这段时间 oplog 里没有换主的记录/.test(none) ? 'none in range' : none);
 }, ['head', 'metrics', 'history hint', 'history', 'no notes', 'hours 24', 'hours 0', 'none in range']);
+// 刚换主的一小会儿 rs.status 里可能有两个 PRIMARY（旧主节点的心跳还没更新）：自己是主节点时以自己为准，否则取最近当选的
+run('mt.elections two primaries', function () {
+  var st = rs.status(), self = st.members.filter(function (x) { return x.self; })[0], old = new Date(Date.now() - 3600000);
+  st.members.push({ _id: 98, name: 'stale-pri:27017', health: 1, state: 1, stateStr: 'PRIMARY', electionDate: old });
+  var a = capOut(function () { mt.elections({ _status: st, showCmd: false }); });
+  print(a.indexOf('primary: ' + self.name) >= 0 ? 'self wins' : a);
+  var st2 = rs.status(), me2 = st2.members.filter(function (x) { return x.self; })[0];
+  me2.state = 2; me2.stateStr = 'SECONDARY';
+  st2.members.push({ _id: 97, name: 'new-pri:27017', health: 1, state: 1, stateStr: 'PRIMARY', electionDate: new Date() });
+  st2.members.push({ _id: 98, name: 'stale-pri:27017', health: 1, state: 1, stateStr: 'PRIMARY', electionDate: old });
+  var b = capOut(function () { mt.elections({ _status: st2, showCmd: false }); });
+  print(b.indexOf('primary: new-pri:27017') >= 0 ? 'newest wins' : b);
+}, ['self wins', 'newest wins']);
 run('mt.shards not mongos', function () { mt.shards(); }, ['mt.shards() 要连 mongos（分片集群的路由）']);   // 分片集群的测试在 test/shard.js
 run('mt.balancer not mongos', function () { mt.balancer(); }, ['mt.balancer() 要连 mongos（分片集群的路由）']);
 // 用户和自定义角色（这里没开认证；开了认证的情况在 test/auth.js）。测完删掉

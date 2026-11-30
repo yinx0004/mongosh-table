@@ -2450,7 +2450,8 @@
     var st = runCmd(a, { replSetGetStatus: 1 }), opt = st.optimes || {}, ms = st.members || [], me = null, pri = null;
     var cfg = (attempt(rawCmd, a, { replSetGetConfig: 1 }) || {}).config || {}, votes = {};
     for (var cm = cfg.members || [], i = 0; i < cm.length; i++) votes[cm[i].host] = cm[i].arbiterOnly ? 'arbiter' : toNum(cm[i].votes);
-    for (var j = 0; j < ms.length; j++) { if (ms[j].self) me = ms[j]; if (ms[j].state === 1) pri = ms[j]; }
+    for (var j = 0; j < ms.length; j++) if (ms[j].self) me = ms[j];
+    pri = rsPrimary(ms);
     var secT = function (x) { return x < 60 ? Math.round(x * 10) / 10 + 's' : durText(x); };
     // 多数派落后多少：主节点最后应用的时间 - 多数派提交点的时间（都是挂钟时间）
     var lag = isDate(opt.lastAppliedWallTime) && isDate(opt.lastCommittedWallTime) && opt.lastCommittedWallTime.getTime() > 0 ?
@@ -2804,7 +2805,7 @@
     var cur = st2 || st, ms2 = cur.members || [];
     var refOf = function (s1) {   // 主节点的位置（毫秒）；没有主节点时用最新的成员
       var r = { t: null, id: null };
-      (s1.members || []).forEach(function (x) { if (x.state === 1 && isDate(x.optimeDate) && x.optimeDate.getTime() > 0) { r.t = x.optimeDate.getTime(); r.id = x._id; } });
+      var p0 = rsPrimary(s1.members || []); if (p0 && isDate(p0.optimeDate) && p0.optimeDate.getTime() > 0) { r.t = p0.optimeDate.getTime(); r.id = p0._id; }
       if (r.t === null) (s1.members || []).forEach(function (x) { if (isDate(x.optimeDate) && x.optimeDate.getTime() > 0 && (r.t === null || x.optimeDate.getTime() > r.t)) r.t = x.optimeDate.getTime(); });
       return r;
     };
@@ -3620,6 +3621,17 @@
   // ROLLBACK 按文档能投票，确认写入没实测，算不明。不明的能力按乐观（true）、悲观（false）各算一遍：成员能力多了结果只会更好，
   // 两遍一样就是确定的，不一样就是 UNKNOWN。前提是有效配置和多数派的分母是确定的
   var RS_OK = { PRIMARY: 1, SECONDARY: 1 }, RS_OFF = { DOWN: 1, REMOVED: 1 };
+  // 主节点：刚换主的一小会儿 rs.status 里可能有两个 PRIMARY（旧主节点的心跳还没更新）；自己是主节点时以自己为准，否则取最近当选的
+  function rsPrimary(ms) {
+    var p = null;
+    for (var i = 0; i < ms.length; i++) {
+      var x = ms[i];
+      if (x.state !== 1) continue;
+      if (x.self) return x;
+      if (!p || (isDate(x.electionDate) && (!isDate(p.electionDate) || x.electionDate.getTime() > p.electionDate.getTime()))) p = x;
+    }
+    return p;
+  }
   function rsVotes(x) { return x.votes == null ? 1 : toNum(x.votes); }
   function rsDelay(x) { return toNum(x.secondaryDelaySecs != null ? x.secondaryDelaySecs : x.slaveDelay) || 0; }
   // w: 'majority' 要等延迟成员时至少等多久：要从延迟成员里补足 need - fresh 个，取第 K 小的 delay（不取最大，也不累加）；
@@ -3974,12 +3986,13 @@
     var hrs = o.hours == null ? 24 : Math.max(0, toNum(o.hours) || 0), fromSec = hrs > 0 ? Math.floor((now - hrs * 3600000) / 1000) : null;
     cmdLine(o, 'rs.status(); rs.conf(); db.serverStatus().electionMetrics; getLog global' +
       (o.history ? "; local.oplog.rs.find({" + (fromSec != null ? 'ts: {$gte: Timestamp(' + fromSec + ', 0)}, ' : '') + "op: 'n', 'o.msg': 'new primary'})" : ''), out);
-    var st = runCmd(a, { replSetGetStatus: 1 }), ss = attempt(rawCmd, a, { serverStatus: 1 }) || {};
+    var st = isDoc(o._status) ? o._status : runCmd(a, { replSetGetStatus: 1 }), ss = attempt(rawCmd, a, { serverStatus: 1 }) || {};   // _status：测试用
     var cfg = (attempt(rawCmd, a, { replSetGetConfig: 1 }) || {}).config || {}, byId = {}, voters = 0;
     for (var cm = cfg.members || [], i = 0; i < cm.length; i++) { byId[String(cm[i]._id)] = cm[i].host; if (toNum(cm[i].votes) > 0) voters++; }
     var hostOfId = function (id) { return id == null || toNum(id) < 0 ? null : byId[String(id)] || ('_id ' + id); };
     var ms = st.members || [], me = null, pri = null;
-    for (var j = 0; j < ms.length; j++) { if (ms[j].self) me = ms[j]; if (ms[j].state === 1) pri = ms[j]; }
+    for (var j = 0; j < ms.length; j++) if (ms[j].self) me = ms[j];
+    pri = rsPrimary(ms);
     var msT = function (x) { return x == null || isNaN(x) ? null : x < 1000 ? Math.max(0, Math.round(x)) + ' ms' : durText(Math.round(x / 1000)); };
     var gap = function (d1, d2) { return isDate(d1) && isDate(d2) ? d2.getTime() - d1.getTime() : null; };
     var elected = pri && isDate(pri.electionDate) ? pri.electionDate : null;
@@ -7321,7 +7334,7 @@
         // 延迟成员（secondaryDelaySecs，5.0 之前叫 slaveDelay）本来就落后设定的时间：只算超出设定的部分
         var delays = {}, rcm = (((attempt(rawCmd, a, { replSetGetConfig: 1 }) || {}).config || {}).members || []);
         for (var di = 0; di < rcm.length; di++) { var dl = toNum(rcm[di].secondaryDelaySecs != null ? rcm[di].secondaryDelaySecs : rcm[di].slaveDelay) || 0; if (dl > 0) delays[rcm[di].host] = dl; }
-        for (var i = 0; i < ms.length; i++) { var x = ms[i]; if (x.state === 1 && opt(x)) ref = opt(x); }
+        var pm = rsPrimary(ms); if (pm && opt(pm)) ref = opt(pm);
         if (ref === null) ms.forEach(function (x) { if (opt(x) && (ref === null || opt(x) > ref)) ref = opt(x); });
         for (var j = 0; j < ms.length; j++) {
           var x2 = ms[j], lagMs = x2.state === 2 && opt(x2) !== null ? ref - opt(x2) - (delays[x2.name] || 0) * 1000 : 0;
