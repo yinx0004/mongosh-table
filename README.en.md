@@ -978,12 +978,15 @@ mt.digest({source: 'log'})                // the slow log only (by default the p
 | Field | Meaning |
 |---|---|
 | `records` / `groups` / `totalMs` (header) | records counted, groups they were summed into, total time (ms) |
-| `ns` / `op` / `shape` | collection, operation (`update`, `delete`, `find`, `aggregate`, `findAndModify`, ...), shape of the condition (values replaced by `?`) |
+| `ns` / `op` / `shape` | collection, operation (`update`, `delete`, `find`, `aggregate`, `findAndModify`, ...; a `findAndModify` that deletes counts as `findAndModify(remove)`), shape of the condition (values replaced by `?`) |
 | `sort` / `stages` | the `sort` of `find` and `findAndModify`; the stage names of `aggregate`. Together with `shape` they make the query shape; different ones are kept apart |
 | `count` / `getMores` | how many, and how many were `getMore`s: a `getMore` counts toward the shape of the command that opened its cursor |
 | `share%` / `totalMs` / `avgMs` / `p95Ms` / `maxMs` | share of the total time counted, total, average, the time 95% stayed within, longest, in ms |
 | `avgKeys` / `avgDocs` / `avgReturned` | average index keys and documents examined, and documents returned, per operation |
-| `docsPerReturned` | documents examined ÷ documents returned (reads only); a large value means the index does not fit |
+| `keysPerReturned` / `docsPerReturned` | reads: Σ index keys / documents examined ÷ Σ documents returned, including operations that returned 0, and `—` when the total returned is 0; a large value means the index does not fit. An `aggregate` returns pipeline output, and `count` and `distinct` report no returned count, so they are not counted |
+| `keysPerMatched` / `docsPerMatched` | writes: the same with documents matched as the denominator (`nMatched` for `update` and `findAndModify`, `ndeleted` for `delete` and `findAndModify(remove)`); upsert inserts are left out |
+| `zeroResultOps` | how many of them returned or matched 0 |
+| `sortStage%` | share of `find`, `aggregate` and `findAndModify` samples whose plan had a blocking SORT stage |
 | `writeConflicts` / `errors` | total write conflicts; names and counts of errors |
 | `plan` / `app` | plans used (`planSummary`, most used first), clients |
 
@@ -992,73 +995,80 @@ On this database `slowms` is 20, and a few programs ran together for a little ov
 ```
 > mt.digest('shop', {limit: 3})
 -- each db: system.profile.find().sort({$natural: -1}).limit(...)
-records: 602
+records: 271
  groups: 5
-totalMs: 21628
+totalMs: 12720
 
 ── operations recorded in the last 60 minutes, summed by collection, operation and query shape ──
 *************************** 1. row ***************************
              ns: shop.orders
              op: find
-          shape: {status: ?, customerId: {$gte: ?, $lt: ?}}
-          count: 384
-       getMores: 384
-         share%: 44
-        totalMs: 9524
-          avgMs: 24.8
-          p95Ms: 40
-          maxMs: 75
-        avgKeys: 29540.3
-        avgDocs: 29540.3
-    avgReturned: 12891.1
-docsPerReturned: 2.3
-           plan: IXSCAN { customerId: 1 }
-            app: order-api
-*************************** 2. row ***************************
-             ns: shop.orders
-             op: find
           shape: {status: ?, amount: {$gt: ?}}
            sort: {createdAt: -1}
-          count: 170
-         share%: 29.2
-        totalMs: 6322
-          avgMs: 37.2
-          p95Ms: 63
-          maxMs: 148
+          count: 206
+         share%: 56
+        totalMs: 7119
+          avgMs: 34.6
+          p95Ms: 56
+          maxMs: 296
         avgKeys: 37500
         avgDocs: 37500
     avgReturned: 50
+keysPerReturned: 750
 docsPerReturned: 750
+     sortStage%: 100
            plan: IXSCAN { status: 1 }
             app: admin-ui
-*************************** 3. row ***************************
+*************************** 2. row ***************************
              ns: shop.orders
              op: aggregate
           shape: {day: {$gte: ?}}
          stages: $match, $group
-          count: 27
-         share%: 20.7
-        totalMs: 4474
-          avgMs: 165.7
-          p95Ms: 251
-          maxMs: 257
-        avgKeys: 98148.1
-        avgDocs: 98148.1
+          count: 33
+         share%: 30.6
+        totalMs: 3886
+          avgMs: 117.8
+          p95Ms: 224
+          maxMs: 232
+        avgKeys: 104393.9
+        avgDocs: 104393.9
     avgReturned: 4
-docsPerReturned: 24537
+keysPerReturned: 26098.5
+docsPerReturned: 26098.5
+     sortStage%: 0
            plan: IXSCAN { day: 1 }
             app: report-job
+*************************** 3. row ***************************
+            ns: shop.orders
+            op: update
+         shape: {status: ?, day: {$lt: ?}}
+         count: 22
+        share%: 10.1
+       totalMs: 1280
+         avgMs: 58.2
+         p95Ms: 103
+         maxMs: 114
+       avgKeys: 37500
+       avgDocs: 37500
+keysPerMatched: 4.6
+docsPerMatched: 4.6
+          plan: IXSCAN { status: 1 }
+           app: batch-job
 3 rows in set  (showing the first 3 of 5 rows)
-Note: source: the profiler (shop (level 1, slowms 20)); read 602 entries newest first, 602 of them in this period, the oldest at 2026-11-29 02:58:30.101
+Note: source: the profiler (shop (level 1, slowms 20)); read 271 entries newest first, 271 of them in this period, the oldest at 2026-11-30 01:53:53.332
+Note: some shapes used more than one plan (comma-separated in the plan column): different values in the condition picked different indexes, or the plan cache switched plans; see mt.planCache()
+Note: amplification is Σexamined ÷ Σdenominator: reads use documents returned (…PerReturned), writes use documents matched (…PerMatched: nMatched for update and findAndModify, ndeleted for delete), operations that returned 0 are included, and a zero total shows —; zeroResultOps counts the ones that returned or matched 0. An aggregate returns pipeline output, not matched documents, and count and distinct report no returned count, so compare only within one kind of operation: this is not a single efficiency score. They also cover only the recorded slow samples, which tend to examine more
+Note: sortStage% is the share of samples whose plan had a blocking SORT stage (find, aggregate, findAndModify): the index order was not used, so results are collected and then sorted, and large sorts may spill to disk (usedDisk); consider an index that includes the sort fields
 Note: counts only what the profiler / slow log recorded: operations slower than slowms (now 20 ms), also subject to sampleRate and filter. totalMs is not the server's whole load; fast operations that run very often are not here, see mt.cmdstats() and mt.top()
 ```
 
-- The first row is a range query from `order-api`, and all 384 records are `getMore`s: the query itself took under 20 ms and was not recorded, while fetching the rest of its results took 9.5 s in all, 44% of the total, each `getMore` returning nearly 13,000 documents. The question is why this query needs so much data.
-- The second row is `admin-ui`: it examines 37,500 documents through `{status: 1}` to return 50, then sorts them in memory. An index on `{status: 1, createdAt: -1}` reads them in order and stops after 50.
-- The third row is the report aggregation: 166 ms on average, p95 251 ms, examining nearly 100,000 documents each time to return 4 groups.
+- The first row is `admin-ui`: it examines 37,500 documents through `{status: 1}` to return 50 (`keysPerReturned` 750), and `sortStage%` is 100: every run collects the results and then sorts them. An index on `{status: 1, createdAt: -1}` reads them in order and stops after 50.
+- The second row is the report aggregation: 118 ms on average, p95 224 ms, examining over 100,000 documents each time to return 4 groups. An `aggregate` returns grouped results, so a large amplification is normal for such a report; compare it only with the same aggregation over time.
+- The third row is the `updateMany` from `batch-job`: 4.6 index keys examined per matched document, because `{status: 1}` cannot filter on `day`; an index on `{status: 1, day: 1}` goes straight to the documents to change.
 
 - **Read-only**: it reads `system.profile` (newest first by `$natural`, with limits) and `getLog`, by the same source rules as `mt.conflicts()`: one source at a time, never counted twice. It never turns on the profiler or changes log levels.
 - **Only what was recorded**: operations slower than `slowms`, also subject to `sampleRate` and `filter`; a note gives the current `slowms`. `totalMs` is not the server's whole load; for fast operations that run very often see `mt.cmdstats()` and `mt.top()`. With `sampleRate` below 1, `count` and `totalMs` are low by as much, and a note says so.
+- **Amplification**: reads divide by documents returned and writes by documents matched, both as Σ ÷ Σ and including operations that returned 0 (their scanning cost must not be dropped); a missing field is never taken as 0. `sortStage%` covers only non-`getMore` samples of `find`, `aggregate` and `findAndModify`: on 3.6 to 8.0 these record no `hasSortStage` when the plan has no sort stage. Compare only within one kind of operation: it is not a single efficiency score.
 - **Shapes look at structure only**: `{status: 'A'}` and `{status: 'B'}` are one shape. Groups are by the structure of the condition, the `sort` and the stage names of `aggregate`; `limit`, projection, `hint` and `collation` are not told apart, so `limit(10)` and `limit(100000)` are in one group, and when a group varies a lot, `p95Ms` and `maxMs` stand well above `avgMs`. A note says when one shape used more than one plan (different values in the condition picked different indexes, or the plan cache switched plans).
 - **Slow log limits**: `getLog` holds only about the last 1024 lines, which may cover less than 60 minutes on a busy server; the source note says how far back it went. Before 4.4, `getLog` keeps only the first 512 characters of a line (1024 on 4.2), and the duration of a slow operation is at the end, so cut lines cannot be counted; a note says how many there were. On 4.0, aggregate and `getMore` lines with lock details often run past 512 characters too, so on those versions the profiler is the better source.
 - mongod only.
@@ -2606,24 +2616,30 @@ With a database it reads only the chunks of that database's collections (using t
 
 | Field | Meaning |
 |---|---|
-| header | `balancer` (mode, noting a round in progress), `activeWindow` (only if set), `chunkSizeMB` (only if set), number of shards and sharded collections |
+| header | `balancer` (mode: `full` on, `off` off), `inRound` (whether a balancing round is running right now), `activeWindow` (only if set), `chunkSizeMB` (only if set), number of shards and sharded collections |
+| `skew.size` / `docs` / `chunks` | max/min and max/avg across shards of data size, documents (6.0.3+) and chunks, with the number of shards counted in parentheses (draining shards excluded); `UNKNOWN` when it cannot be told, `—` when all are 0 |
 | shards: `shard` / `host` | shard name, replica set address |
 | `draining` | `true`: being drained after removeShard |
 | `zones` | zones the shard belongs to |
 | `chunks` / `size` | chunks on the shard; data size (6.0.3+, from `$shardedDataDistribution`) |
 | `primaryFor` | databases whose primary shard it is (unsharded collections live there) |
-| sharded collections: `ns` / `key` / `unique` | collection, shard key, whether it is unique |
+| sharded collections: `ns` / `key` / `unique` / `noBalance` | collection, shard key, whether it is unique, whether automatic balancing is off (`sh.disableBalancing`) |
 | `chunks` / `distribution` | total chunks; chunks per shard (with data size in parentheses on 6.0.3+) |
+| `sizeSkew` / `chunkSkew` | max/avg of this collection across shards: by data size on 6.0.3+, by chunks before |
 | `jumbo` / `orphans` | jumbo chunks; orphaned documents (6.0.3+, left behind by migrations and not yet deleted) |
 
-Below is a cluster of 3 shards: the balancer is off, `sh3` is draining, and `shop.orders` has just moved two chunks to `sh2`, leaving 2000 orphaned documents on `sh1` waiting to be cleaned up:
+Below is a MongoDB 7.0 cluster of 3 shards: the balancer is off, `sh3` is draining, `shop.orders` has just moved two chunks to `sh2`, leaving 2000 orphaned documents on `sh1` waiting to be cleaned up, and `shop.events` has automatic balancing turned off:
 
 ```
 > mt.shards()
 -- listShards, balancerStatus, config.settings / databases / collections / chunks, $shardedDataDistribution
           balancer: off
+           inRound: false
             shards: 3
 shardedCollections: 2
+         skew.size: max/min 1, max/avg 1 (2 / 3 shards)
+         skew.docs: max/min 1, max/avg 1 (2 / 3 shards)
+       skew.chunks: max/min 1.5, max/avg 1.2 (2 / 3 shards)
 
 ── shards ──
 +-------+------------------+----------+-------+--------+----------+------------+
@@ -2636,19 +2652,22 @@ shardedCollections: 2
 3 rows in set
 
 ── sharded collections ──
-+-------------+-----------------+--------+------------------------------------+---------+
-| ns          | key             | chunks | distribution                       | orphans |
-+-------------+-----------------+--------+------------------------------------+---------+
-| shop.orders | {customerId: 1} |      4 | sh1 2 (134.8 KB), sh2 2 (134.8 KB) | 2000    |
-| shop.events | {_id: hashed}   |      6 | sh1 2 (29 B), sh2 4 (58 B)         |         |
-+-------------+-----------------+--------+------------------------------------+---------+
++-------------+-----------------+-----------+--------+------------------------------------+----------+---------+
+| ns          | key             | noBalance | chunks | distribution                       | sizeSkew | orphans |
++-------------+-----------------+-----------+--------+------------------------------------+----------+---------+
+| shop.orders | {customerId: 1} |           |      4 | sh1 2 (134.8 KB), sh2 2 (134.8 KB) |        1 | 2000    |
+| shop.events | {_id: hashed}   | true      |      6 | sh1 2 (29 B), sh2 4 (58 B)         |     1.33 |         |
++-------------+-----------------+-----------+--------+------------------------------------+----------+---------+
 2 rows in set
 Note: the balancer is off: chunks are not migrated, so data can drift out of balance; turn it on with sh.startBalancer()
 Note: sh3 draining (after removeShard): the shard cannot be removed until its chunks move off; nothing moves while the balancer is off
+Note: skew counts only shards that are not draining (2 / 3): a draining shard is moving its data off and would pull the minimum down
+Note: skew is how data is spread: sharded collections only, orphaned documents excluded, zone placement not considered; size is the uncompressed logical data size (ownedSizeBytes), not disk usage. It says nothing about read or write load skew and does not mean the balancer is broken; nothing here is judged abnormal. sizeSkew / chunkSkew in the collections table is max/avg for that collection. From 6.0.3 the balancer balances by data size, so uneven chunk counts are normal
 ```
 
 - A note is printed at the end when the balancer is off, when a shard is draining, or when there are jumbo chunks.
-- Since 6.0.3 the balancer balances data size per shard rather than chunk counts, so uneven chunk counts are not necessarily a problem; look at `size`.
+- Since 6.0.3 the balancer balances data size per shard rather than chunk counts, so uneven chunk counts are not necessarily a problem; look at `size` and `skew.size`.
+- `skew` only describes how data is spread: sharded collections only, orphaned documents excluded, and `size` is the uncompressed logical data size (`ownedSizeBytes`), not disk usage. Zone placement is not considered, it says nothing about read or write load skew or a broken balancer, and nothing is judged abnormal. A shard missing from the `$shardedDataDistribution` result counts as 0 when `config.chunks` also has no chunk of that collection on it; anything else that cannot be told is `UNKNOWN`.
 - Chunks are matched to collections by uuid since 5.0 and by ns before; both are handled.
 - Needs a mongos; on a mongod it prints a one-line explanation.
 
@@ -2666,7 +2685,8 @@ It reads at most the latest 20,000 records and says so when there are more.
 
 | Field | Meaning |
 |---|---|
-| header | `balancer` (mode), `activeWindow` (only if set), `rounds` (balancer rounds in the period and chunks moved; only when `config.actionlog` has entries), `migrations` (count, how many succeeded and failed) |
+| header | `balancer` (mode: `full` on, `off` off), `inRound` (whether a balancing round is running right now), `activeWindow` (only if set), `rounds` (balancer rounds in the period and chunks moved; only when `config.actionlog` has entries), `migrations` (count, how many succeeded and failed), `migrationRecords` (records in `config.migrations`), `noBalance` (collections with automatic balancing off) |
+| collections excluded from balancing | collections with `noBalance: true` in `config.collections` and their shard keys (shown only if any) |
 | migrating now | migrations in progress, from `config.migrations` (shown only if any) |
 | `time` | when the migration ended |
 | `from` / `to` | source and destination shard |
@@ -2675,31 +2695,44 @@ It reads at most the latest 20,000 records and says so when there are more.
 | `ms` | milliseconds from start to end |
 | `result` | `success`; `aborted` (did not succeed); followed by the error message if there is one |
 
-On MongoDB 7.0, after two chunks of `shop.orders` moved to `sh2` and a manual move to the draining `sh3` was aborted:
+On MongoDB 7.0, after two chunks of `shop.orders` moved to `sh2` and a manual move to the draining `sh3` was aborted; `shop.events` has automatic balancing turned off:
 
 ```
 > mt.balancer()
--- balancerStatus; config.settings / migrations / actionlog / changelog
-  balancer: off
-migrations: 3 (success 2, failed 1)
+-- balancerStatus; config.settings / migrations / actionlog / changelog / collections {noBalance: true}
+        balancer: off
+         inRound: false
+      migrations: 3 (success 2, failed 1)
+migrationRecords: 0
+       noBalance: 1
+
+── collections excluded from balancing (noBalance) ──
++-------------+---------------+
+| ns          | key           |
++-------------+---------------+
+| shop.events | {_id: hashed} |
++-------------+---------------+
+1 row in set
 
 ── migrations in the last 24 hours ──
 +-------------------------+-------------+------+-----+--------------+------+---------+-----+---------+
 | time                    | ns          | from | to  | range        | docs | size    | ms  | result  |
 +-------------------------+-------------+------+-----+--------------+------+---------+-----+---------+
-| 2026-11-24 01:04:24.405 | shop.orders | sh1  | sh3 | 100 → 200    |      |         | 216 | aborted |
-| 2026-11-24 01:04:19.909 | shop.orders | sh1  | sh2 | 300 → MaxKey | 1000 | 68.2 KB | 174 | success |
-| 2026-11-24 01:04:19.697 | shop.orders | sh1  | sh2 | 200 → 300    | 1000 | 68.2 KB | 277 | success |
+| 2026-11-30 01:55:32.152 | shop.orders | sh1  | sh3 | 100 → 200    |      |         | 227 | aborted |
+| 2026-11-30 01:55:18.909 | shop.orders | sh1  | sh2 | 300 → MaxKey | 1000 | 68.2 KB | 200 | success |
+| 2026-11-30 01:55:18.694 | shop.orders | sh1  | sh2 | 200 → 300    | 1000 | 68.2 KB | 312 | success |
 +-------------------------+-------------+------+-----+--------------+------+---------+-----+---------+
 3 rows in set
 Note: the balancer is off: chunks are not migrated, so data can drift out of balance; turn it on with sh.startBalancer()
+Note: the balancer does not move chunks of noBalance collections (sh.disableBalancing); manual moveChunk and other migrations still work. If data is uneven, check whether this was intended; sh.enableBalancing() turns it back on
 Note: migrations that did not succeed: 1; the reason is in the log of the source (from) shard primary; search for moveChunk
 ```
 
 - Reads `config.changelog` (`moveChunk.start` / `commit` / `from` / `error`), `config.actionlog` and `config.migrations`, and runs `balancerStatus`.
 - Manual `moveChunk` / `moveRange` are recorded too, not just the balancer's migrations.
 - `config.changelog` is a 200 MB capped collection, so with many migrations older entries get overwritten.
-- A note is printed at the end when the balancer is off, when migrations did not succeed (the reason is in the source shard primary's log), or when balancer rounds failed.
+- A note is printed at the end when the balancer is off, when it is off but migration records remain, when collections have automatic balancing off, when migrations did not succeed (the reason is in the source shard primary's log), or when balancer rounds failed.
+- `balancer`, `inRound` and `migrationRecords` are three separate facts: on does not mean a round is running, and a round does not mean a migration is under way. `noBalance` only stops the balancer from moving that collection's chunks; manual `moveChunk` and other migrations still work.
 
 ### mt.dbs(): database sizes
 
@@ -3617,40 +3650,46 @@ mt.engine('cache,checkpoint')   // only some groups
 | `tickets.read` / `write` | read/write tickets: in use / total; the total adjusts itself since 7.0 |
 | `journal.syncs` / `written` | journal syncs, bytes written |
 | `disk.read` / `written` | bytes the storage engine read from and wrote to disk |
+| `thresholds.used` / `dirty` / `updates` / `checkpoint` | thresholds the notes use and their source: `CONFIGURED` (configuration that was read, not a guarantee of the value in effect), `VERSION_DEFAULT` (the default for this version, assumed when nothing was configured), `TOOL_THRESHOLD` (MongoTab's own line) |
 | `handles.data` / `files` | open data handles and files |
 
-Below is an instance with a 256 MB cache under a steady bulk insert: application threads are evicting pages too, and the last line points that out.
+Below is MongoDB 7.0 with a 256 MB cache under a steady bulk insert: application threads are evicting pages too, and the second-to-last line points that out; `thresholds` are the thresholds the notes use, all defaults for this version since nothing was set.
 
 ```
 > mt.engine()
 -- db.serverStatus().wiredTiger; sampled twice 1 s apart, /s values are per second
-         cache.max: 256.0 MB
-        cache.used: 189.7 MB (74.1%)
-       cache.dirty: 9.4 MB (3.7%)
-     cache.updates: 8.8 MB (3.5%)
-      cache.read/s: 47.2 KB
-   cache.written/s: 139.3 MB
-   cache.evicted/s: 379.6
-cache.appEvicted/s: 12.8
-  cache.aggressive: false
-  checkpoint.count: 4
-checkpoint.running: false
- checkpoint.lastMs: 164
-  checkpoint.maxMs: 164
-  checkpoint.avgMs: 128
- historyStore.disk: 4.0 KB
-      tickets.read: 0 / 10
-     tickets.write: 0 / 10
-   journal.syncs/s: 7.9
- journal.written/s: 9.5 MB
-       disk.read/s: 55.1 KB
-    disk.written/s: 11.3 MB
-      handles.data: 27
-     handles.files: 16
-Note: application threads evict 12.8 pages per second: the cache is under pressure and requests are making room
+            cache.max: 256.0 MB
+           cache.used: 182.9 MB (71.5%)
+          cache.dirty: 13.6 MB (5.3%)
+        cache.updates: 12.5 MB (4.9%)
+         cache.read/s: 57.9 KB
+      cache.written/s: 220.7 MB
+      cache.evicted/s: 575.7
+   cache.appEvicted/s: 4.9
+     cache.aggressive: false
+     checkpoint.count: 0
+   checkpoint.running: false
+    checkpoint.lastMs: 0
+     checkpoint.maxMs: 0
+    historyStore.disk: 0 B
+         tickets.read: 0 / 10
+        tickets.write: 0 / 10
+      journal.syncs/s: 9.9
+    journal.written/s: 12.3 MB
+          disk.read/s: 67.3 KB
+       disk.written/s: 16.6 MB
+         handles.data: 25
+        handles.files: 16
+      thresholds.used: 95% VERSION_DEFAULT
+     thresholds.dirty: 20% VERSION_DEFAULT
+   thresholds.updates: 10% VERSION_DEFAULT, half of eviction_dirty_trigger
+thresholds.checkpoint: 60s TOOL_THRESHOLD
+Note: application threads evict 4.9 pages per second: the cache is under pressure and requests are making room, and that time counts toward their own duration; mt.latency() shows whether latency went up
+Note: VERSION_DEFAULT is the WiredTiger default for this version, assumed when no explicit setting was read (checked against the source of each version from 3.6 to 8.0)
 ```
 
-- A note is printed at the end when the cache is 95% full, dirty data reaches 20% or updates reach 10% (4.4+): these are WiredTiger's default triggers (`eviction_trigger`, `eviction_dirty_trigger`, `eviction_updates_trigger`), past which the threads serving requests may have to help evict, so reads and writes may slow down; when application threads evicted pages while sampling; and when the last checkpoint took over 60 s (the default checkpoint interval).
+- A note is printed at the end when the cache, dirty data or updates (4.4+) reach WiredTiger's eviction triggers (`eviction_trigger`, `eviction_dirty_trigger`, `eviction_updates_trigger`; 95%, 20% and half of dirty by default), past which the threads serving requests may have to help evict, so reads and writes may slow down; when application threads evicted pages while sampling; and when the last checkpoint took over 60 s (the default checkpoint interval).
+- Sources, in order: `wiredTigerEngineRuntimeConfig` from a runtime `setParameter` (only the last string is kept); the startup config string (`storage.wiredTiger.engineConfig.configString` from `getCmdLineOpts`) and, from 6.0, `wiredTigerEvictionDirtyMaxGB`; when both are set and differ, both are listed and neither is claimed to apply. With everything read, nothing set and a 3.6 to 8.0 release (checked against each version's WiredTiger source) it is `VERSION_DEFAULT`; when something cannot be read or the version was not checked it is `TOOL_THRESHOLD`. Values above 100 are bytes (`k` / `m` / `g` suffixes allowed), converted to a share of the cache limit. `CONFIGURED` is configuration that was read, not a guarantee of the value in effect.
 - Reaching a trigger only means the threshold was reached: `appEvicted` shows how many pages application threads actually evicted, and `mt.latency()` whether requests got slower.
 - `/s` values are the difference between the two samples divided by the interval; with `{interval: 0}` there is no `/s` and the values are totals since startup.
 - Since 8.0 the checkpoint statistics moved to `wiredTiger.checkpoint` and the tickets to `serverStatus().queues.execution`; both are handled per version.
@@ -3664,7 +3703,7 @@ Like MySQL's `sys.memory_global_by_current_bytes`: mongod's resident memory (RSS
 mt.mem()
 ```
 
-The lines on top: `memory` is the machine's memory, `memLimit` the container limit when there is one, `resident` resident memory and `cacheMax` the cache size (in brackets, their share of the memory available), `virtual` virtual memory, `connections` current connections. The table splits resident memory into:
+The lines on top: `memory` is the machine's memory, `memLimit` the container limit when there is one, `limitMinusResident` the container limit minus resident memory (only when the limit is visible), `resident` resident memory and `cacheMax` the cache size (in brackets, their share of the memory available), `virtual` virtual memory, `connections` current connections. The table splits resident memory into:
 
 | Row | Meaning |
 |---|---|
@@ -3676,35 +3715,37 @@ The lines on top: `memory` is the machine's memory, `memLimit` the container lim
 
 `share` is the share of resident memory.
 
-Below is MongoDB 7.0 in a container limited to 6 GB, after loading about 2.4 GB of data and dropping one of the collections: the cache has room again but resident memory did not go down; the difference is free memory tcmalloc keeps, as the last line notes.
+Below is MongoDB 7.0 in a container limited to 6 GB, after loading about 2.4 GB of data: nine tenths of resident memory is cache; `limitMinusResident` is 6 GB minus resident memory, and the last line notes that it is not the memory available.
 
 ```
 > mt.mem()
 -- db.serverStatus({tcmalloc: 1}) → mem, tcmalloc, wiredTiger.cache, connections; hostInfo
-     memory: 15.7 GB
-   memLimit: 6.0 GB
-   resident: 2.2 GB (36.5%)
-    virtual: 2.6 GB
-   cacheMax: 2.5 GB (41.7%)
-connections: 4
+            memory: 15.7 GB
+          memLimit: 6.0 GB
+limitMinusResident: 3.9 GB (container limit 6.0 GB − resident 2.1 GB)
+          resident: 2.1 GB (35.4%)
+           virtual: 2.5 GB
+          cacheMax: 2.5 GB (41.7%)
+       connections: 5
 
 ── where resident memory goes ──
 +------------------+----------+-------+------------------------------------------------+
 | part             | size     | share | detail                                         |
 +------------------+----------+-------+------------------------------------------------+
-| WiredTiger cache | 769.0 MB | 34.3% | 30.0% of max, dirty 0.0%                       |
-| other in use     |  69.0 MB |  3.1% | 4 connections, queries, sorts, index builds... |
-| tcmalloc free    |   1.3 GB | 61.6% | page heap 1.3 GB, caches 4.4 MB                |
-| outside tcmalloc |  22.9 MB |  1.0% | thread stacks, code, allocator metadata...     |
-| released to OS   | 960.0 KB |       | returned to the OS, not resident               |
+| WiredTiger cache |   1.9 GB | 90.7% | 77.1% of max, dirty 2.5%                       |
+| other in use     |      0 B |  0.0% | 5 connections, queries, sorts, index builds... |
+| tcmalloc free    | 168.7 MB |  7.8% | page heap 155.8 MB, caches 12.8 MB             |
+| outside tcmalloc |  69.1 MB |  3.2% | thread stacks, code, allocator metadata...     |
+| released to OS   |  36.0 KB |       | returned to the OS, not resident               |
 +------------------+----------+-------+------------------------------------------------+
 5 rows in set
-Note: tcmalloc holds 1.3 GB of free memory not returned to the OS (61.6%): common after deleting much data, large queries or a burst of connections; resident memory looks big but it is not a leak; tcmallocReleaseRate sets how fast it is returned
+Note: limitMinusResident is not the memory actually available: other processes and the page cache in the same container use memory too, and memory may be held by other things
 ```
 
 - Runs `serverStatus({tcmalloc: 1})` and `hostInfo`. 8.0+ uses the new tcmalloc with different field names; they are mapped to the same rows.
-- Memory available is the container limit when there is one, otherwise the machine's memory; before 4.4 container limits cannot be seen.
-- A note is printed at the end when resident memory is over 80% of the memory available, the cache size is over 80% of it, dirty data is over 20% of the cache size, tcmalloc keeps more than 1 GB free and over 20% of resident memory, or allocations outside the cache are more than 1 GB and over half of resident memory.
+- Memory available is the container limit when there is one, otherwise the machine's memory; 3.6 and 4.0 cannot see container limits (4.2+ can), so `memLimit` equal to the machine's memory does not prove there is no limit.
+- `limitMinusResident` appears only when the container limit is visible, and is not the memory actually available: other processes and the page cache in the same container use memory too; without a visible limit no headroom is computed from the machine's memory.
+- A note is printed at the end when resident memory is over 80% of the memory available, the cache size is over 80% of it, dirty data is over 20% of the cache size (MongoTab's own line; `mt.engine()` shows the actual eviction thresholds), tcmalloc keeps more than 1 GB free and over 20% of resident memory, or allocations outside the cache are more than 1 GB and over half of resident memory.
 - A mongos has no WiredTiger cache, only the other rows. To see which collections fill the cache, use `mt.cache()`.
 
 ### mt.cache(): what is in the cache
