@@ -537,11 +537,13 @@ pressureGuard: cacheUsed 78.0% (CRIT ≥ 60%)
 
 ### mt.check(): health check
 
-Collects common problems into one table: each check gets OK / WARN / CRIT / UNKNOWN / INFO / SKIP, the value measured, and advice or the command to look closer. Run it first when you take over an unfamiliar instance or start troubleshooting.
+Collects common problems into one table: each check gets OK / WARN / CRIT / UNKNOWN / INFO / SKIP, the value measured, and advice or the command to look closer; checks are grouped by domain (concurrency, connections, transactions, storage, replication, config, collections), and under the table come each domain's status and the commands to look at next. Run it first when you take over an unfamiliar instance or start troubleshooting.
 
 ```js
 mt.check()                  // every check
 mt.check({issues: true})    // only WARN / CRIT / UNKNOWN
+mt.check({domain: 'replication'})   // only some domains, comma-separated: 'concurrency,storage'; without collections, no per-collection checks
+mt.check({group: false})    // the old flat table (no grouping)
 mt.check({quick: true})     // skip per-collection checks (indexes, TTL, reusable disk space)
 mt.check({ignorePressure: true})   // run the per-collection checks even when the server is under pressure (skipped by default; the old name deep works too)
 mt.check({maxColls: 5000, budgetMs: 120000})   // per-collection checks stop after 5000 collections or 2 minutes; 0 = no limit
@@ -571,7 +573,17 @@ mt.config({checkThresholds: {longOps: [600, 3600]}})      // change the session'
 | Unused indexes | as in `mt.unusedIdx()`, not unique / ttl / shard key, nor indexes counted for under 7 days | any (only INFO before 7 days of uptime) | | |
 | Reusable disk space | as in `mt.frag()`, all user databases | over 30% and over 1 GB | | `frag` (%), `fragMinGB` |
 
-An instance with problems: fsyncLock left on (writes queue behind it), the TTL thread stopped (`sessions` over 5 hours overdue), and a redundant index.
+| Domain (`domain`) | Checks | Next when it has problems |
+|---|---|---|
+| `concurrency` | writes locked, read/write tickets, lock queue, long-running operations, operations waiting for locks, index builds | `mt.ps()`, `mt.locks()`, `mt.waits()` |
+| `connections` | connections | `mt.conns()` |
+| `transactions` | long transactions | `mt.txns()` |
+| `storage` | cache used, dirty cache, disk space | `mt.engine()`, `mt.cache()`, `mt.dbs()`, `mt.colls()` |
+| `replication` | replica set members, replication lag, oplog window | `mt.repl()`, `mt.rsconf()`, `mt.flow()`, `mt.oplog()` |
+| `config` | startup warnings, FCV, TTL thread, profiler | `mt.log({startup: true})`, `mt.host()`, `mt.ttl()`, `mt.profile()` |
+| `collections` | TTL overdue, redundant indexes, unused indexes, reusable disk space | `mt.ttl()`, `mt.dupIdx()`, `mt.unusedIdx()`, `mt.frag()` |
+
+A MongoDB 7.0 instance with problems: fsyncLock left on (writes queue behind it), the TTL thread stopped (`sessions` over 5 hours overdue), and a redundant index.
 
 ```
 > mt.check()
@@ -579,40 +591,63 @@ An instance with problems: fsyncLock left on (writes queue behind it), the TTL t
    host: db1
 version: 7.0.48
    role: PRIMARY (rs0)
- uptime: 2m 58s
-+-----------------------------+--------+------------------------------------------------------------------+-----------------------------------------------------------------+
-| check                       | status | value                                                            | advice                                                          |
-+-----------------------------+--------+------------------------------------------------------------------+-----------------------------------------------------------------+
-| Startup warnings            | WARN   | 2 lines: Access control is not enabled for the database. Read... | mt.log({startup: true})                                         |
-| Writes locked (fsyncLock)   | CRIT   | locked                                                           | unless a backup or someone meant it: db.fsyncUnlock()           |
-| FCV                         | OK     | FCV 7.0, binary 7.0                                              |                                                                 |
-| Replica set members         | OK     | 1 member, all healthy                                            | mt.repl()                                                       |
-| Replication lag             | OK     | 0s                                                               | mt.repl()                                                       |
-| Oplog window                | INFO   | 2m 20s, not full yet (0.9% used), too early to estimate how m... | mt.oplog()                                                      |
-| Cache used                  | OK     | 0.6% (46.5 MB / 7.3 GB)                                          | mt.cache()                                                      |
-| Cache dirty                 | OK     | 0.0% (0 B)                                                       | mt.status()                                                     |
-| Read/write tickets          | OK     | read 1/10, write 4/10                                            | mt.ps()                                                         |
-| Lock queue                  | WARN   | readers 0, writers 6                                             | mt.locks()                                                      |
-| Connections                 | OK     | 37 / 8192 (0.5%)                                                 | mt.conns()                                                      |
-| Disk space (data directory) | OK     | 59.2% (34.8 GB / 58.8 GB)                                        | mt.dbs()                                                        |
-| Long-running operations     | OK     | none over 60 seconds                                             |                                                                 |
-| Lock waits                  | WARN   | 3                                                                | mt.locks()                                                      |
-| Long transactions           | OK     | none open 30 seconds or more                                     |                                                                 |
-| Index builds                | OK     | 0                                                                |                                                                 |
-| TTL thread                  | WARN   | stopped                                                          | unless stopped on purpose: setParameter ttlMonitorEnabled: true |
-| Profiler                    | OK     | no database at level 2                                           |                                                                 |
-| TTL overdue                 | WARN   | 1 overdue by over 1 hour, worst 5h 32m                           | mt.ttl()                                                        |
-| Redundant indexes           | WARN   | 1, 20.0 KB in total                                              | mt.dupIdx()                                                     |
-| Unused indexes              | INFO   | up only 2m 58s; check again after 7 days                         | mt.unusedIdx()                                                  |
-| Reusable disk space         | OK     | 132.0 KB / 592.0 KB (22.3%)                                      |                                                                 |
-+-----------------------------+--------+------------------------------------------------------------------+-----------------------------------------------------------------+
-CRIT 1, WARN 6, OK 13, INFO 2 (per-collection checks: 4/4 collections)
+ uptime: 28s
++--------------+-----------------------------+--------+------------------------------------------------------------------+-----------------------------------------------------------------+
+| domain       | check                       | status | value                                                            | advice                                                          |
++--------------+-----------------------------+--------+------------------------------------------------------------------+-----------------------------------------------------------------+
+| concurrency  | Writes locked (fsyncLock)   | CRIT   | locked                                                           | unless a backup or someone meant it: db.fsyncUnlock()           |
+|              | Read/write tickets          | OK     | read 1/10, write 4/10                                            | mt.ps()                                                         |
+|              | Lock queue                  | WARN   | readers 0, writers 6                                             | mt.locks()                                                      |
+|              | Long-running operations     | OK     | none over 60 seconds                                             |                                                                 |
+|              | Lock waits                  | WARN   | 3                                                                | mt.locks()                                                      |
+|              | Index builds                | OK     | 0                                                                |                                                                 |
+| connections  | Connections                 | OK     | 24 / 8192 (0.3%)                                                 | mt.conns()                                                      |
+| transactions | Long transactions           | OK     | none open 30 seconds or more                                     |                                                                 |
+| storage      | Cache used                  | OK     | 0.0% (834.2 KB / 7.3 GB)                                         | mt.cache()                                                      |
+|              | Cache dirty                 | OK     | 0.0% (0 B)                                                       | mt.status()                                                     |
+|              | Disk space (data directory) | OK     | 44.3% (33.9 GB / 76.5 GB)                                        | mt.dbs()                                                        |
+| replication  | Replica set members         | OK     | 1 member, all healthy                                            | mt.repl()                                                       |
+|              | Replication lag             | OK     | 0s                                                               | mt.repl()                                                       |
+|              | Oplog window                | INFO   | 1s, not full yet (0.0% used), too early to estimate how much ... | mt.oplog()                                                      |
+| config       | Startup warnings            | WARN   | 2 lines: Access control is not enabled for the database. Read... | mt.log({startup: true})                                         |
+|              | FCV                         | OK     | FCV 7.0, binary 7.0                                              |                                                                 |
+|              | TTL thread                  | WARN   | stopped                                                          | unless stopped on purpose: setParameter ttlMonitorEnabled: true |
+|              | Profiler                    | OK     | no database at level 2                                           |                                                                 |
+| collections  | TTL overdue                 | WARN   | 1 overdue by over 1 hour, worst 5h 35m                           | mt.ttl()                                                        |
+|              | Redundant indexes           | WARN   | 1, 20.0 KB in total                                              | mt.dupIdx()                                                     |
+|              | Unused indexes              | INFO   | up only 28s; check again after 7 days                            | mt.unusedIdx()                                                  |
+|              | Reusable disk space         | OK     | 0 B / 200.0 KB (0.0%)                                            |                                                                 |
++--------------+-----------------------------+--------+------------------------------------------------------------------+-----------------------------------------------------------------+
+
+── by domain ──
++--------------+--------+----------------------+----------------------------------+
+| domain       | status | checks               | detail                           |
++--------------+--------+----------------------+----------------------------------+
+| concurrency  | CRIT   | CRIT 1, WARN 2, OK 3 |                                  |
+| connections  | OK     | OK 1                 |                                  |
+| transactions | OK     | OK 1                 |                                  |
+| storage      | OK     | OK 3                 |                                  |
+| replication  | INFO   | INFO 1, OK 2         |                                  |
+| config       | WARN   | WARN 2, OK 2         |                                  |
+| collections  | WARN   | WARN 2, INFO 1, OK 1 | collection scan: 3/3 collections |
++--------------+--------+----------------------+----------------------------------+
+
+── next steps (read-only diagnostics, never run automatically) ──
+  1. concurrency (CRIT): mt.ps(), mt.locks(), mt.waits()
+  2. config (WARN): mt.log({startup: true}), mt.ttl()
+  3. collections (WARN): mt.ttl(), mt.dupIdx()
+CRIT 1, WARN 6, OK 13, INFO 2 (per-collection checks: 3/3 collections)
 ```
 
 - A check that cannot run (e.g. no privilege) becomes UNKNOWN with the reason; the others still run.
 - When part of a per-database / per-collection check (profiler, TTL overdue, redundant indexes, unused indexes, reusable space) fails: if it found nothing it is UNKNOWN rather than OK, with "40/42 collections checked, 2 failed" as the value and the first failing collection and error as the advice; if it found problems it is WARN as usual with that note added to the value. If the databases cannot be listed (`listDatabases` fails) these checks are all UNKNOWN.
 - SKIP only means not applicable: replica set checks on a standalone, the two cache checks when the storage engine is not WiredTiger. It must run on a mongod; on a mongos it prints a one-line explanation.
 - `{issues: true}` shows WARN, CRIT and UNKNOWN.
+- **A domain's status** is the worst in it (CRIT > WARN > UNKNOWN > INFO > OK > SKIP); when it has UNKNOWN or SKIP checks, `detail` adds how many and why, so WARN never hides UNKNOWN. The collections domain also gives how many collections the scan covered, apart from the number of checks.
+- **Next steps** list only CRIT and WARN domains, CRIT first. The commands come from a fixed table per check (the last column above), all read-only diagnostics, L1 / L2 first; when the pressure guard fires, L3 commands say to wait until the pressure eases. Actions that change things (`db.fsyncUnlock()`, `setParameter` and so on) stay in the `advice` column with their preconditions and never become next steps. MongoTab never runs any of them.
+- **Conclusion**: when nothing is wrong it says "no issues found"; with UNKNOWN checks, or SKIP because of quick mode or the pressure guard, it says the check is incomplete instead. SKIP for checks that do not apply (replication on a standalone) does not count as not checked.
+- **`{domain}`**: shows only the chosen domains, and the counts on the last line cover only them (before `{issues: true}` filtering); without `collections` there is no per-collection scan, L2 like `quick`. With `collections` chosen, quick mode, the pressure guard, the open-file guard and `maxColls` / `budgetMs` still apply. A wrong name is reported before any request is sent.
+- When grouped, the four checks skipped by quick mode or the pressure guard are shown as SKIP with the reason as the value; `{group: false}` gives the old flat table without the `domain` column, domain statuses or next steps.
 - The `advice` column holds advice or read-only commands to look further. Anything that changes the server (fsyncUnlock, turning the TTL thread back on, the profiler level, growing the oplog, compact) comes with a condition first, e.g. an fsyncLock may belong to a running backup; MongoTab never runs them itself.
 - The four per-collection checks (TTL overdue, redundant indexes, unused indexes, reusable space) share one pass: one `listCollections` per database, one `getIndexes` and one `$collStats` per collection, `$indexStats` only after 7 days of uptime, plus one query for the oldest document per TTL index.
 - By default the pass stops after 1000 collections (`maxColls`) or 30 seconds (`budgetMs`), which `mt.config()` can change; it also stops when open files plus connections get close to 80% of the limit (that stop cannot be turned off). It goes through databases and collections in name order. Collections it did not reach are not treated as fine: if these checks found nothing they are UNKNOWN with "only the first 1000/15000 collections checked (maxColls 1000)"; if they found problems they are WARN with that note added. The last line says how many collections were checked.

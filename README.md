@@ -540,11 +540,13 @@ pressureGuard: cacheUsed 78.0%（CRIT ≥ 60%）
 
 ### mt.check()：一键体检
 
-把常见问题汇成一张表，每一项给出 OK / WARN / CRIT / UNKNOWN / INFO / SKIP、测到的值，以及建议或进一步看的命令。接手一个不熟悉的实例、排查问题时，先跑一遍它。
+把常见问题汇成一张表，每一项给出 OK / WARN / CRIT / UNKNOWN / INFO / SKIP、测到的值，以及建议或进一步看的命令；按领域（并发、连接、事务、存储引擎、复制、实例配置、集合）分组，表下是各领域的状态和下一步看哪些命令。接手一个不熟悉的实例、排查问题时，先跑一遍它。
 
 ```js
 mt.check()                  // 全部检查
 mt.check({issues: true})    // 只看 WARN / CRIT / UNKNOWN
+mt.check({domain: 'replication'})   // 只看某几个领域，逗号隔开：'concurrency,storage'；不含 collections 时不逐个集合看
+mt.check({group: false})    // 原来的平铺表（不分组）
 mt.check({quick: true})     // 跳过逐个集合的检查（索引、TTL、可回收的磁盘空间）
 mt.check({ignorePressure: true})   // 服务器压力大时也照样做逐个集合的检查（默认会跳过；旧的名字 deep 也行）
 mt.check({maxColls: 5000, budgetMs: 120000})   // 逐个集合的检查最多查 5000 个集合、2 分钟；0 = 不限
@@ -574,7 +576,17 @@ mt.config({checkThresholds: {longOps: [600, 3600]}})      // 改本会话的默�
 | 没被用过的索引 | 同 `mt.unusedIdx()`，不算 unique / ttl / 分片键，计数不满 7 天的也不算 | 有（运行不满 7 天只给 INFO） | | |
 | 可回收的磁盘空间 | 同 `mt.frag()`，所有用户库合计 | 超过 30% 且超过 1 GB | | `frag`（%）、`fragMinGB` |
 
-下面是一个有问题的实例：fsyncLock 了没解锁（写入在排队），TTL 线程停了（`sessions` 超期了 5 个多小时），还有一个冗余索引。
+| 领域（`domain`） | 检查项 | 有问题时下一步看 |
+|---|---|---|
+| 并发 `concurrency` | 写入被锁、读写并发票据、等锁队列、长时间运行的操作、等锁的操作、正在建的索引 | `mt.ps()`、`mt.locks()`、`mt.waits()` |
+| 连接 `connections` | 连接数 | `mt.conns()` |
+| 事务 `transactions` | 长事务 | `mt.txns()` |
+| 存储引擎 `storage` | 缓存使用率、缓存脏数据、磁盘空间 | `mt.engine()`、`mt.cache()`、`mt.dbs()`、`mt.colls()` |
+| 复制 `replication` | 副本集成员、复制延迟、oplog 窗口 | `mt.repl()`、`mt.rsconf()`、`mt.flow()`、`mt.oplog()` |
+| 实例配置 `config` | 启动警告、FCV 版本、TTL 线程、profiler | `mt.log({startup: true})`、`mt.host()`、`mt.ttl()`、`mt.profile()` |
+| 集合 `collections` | TTL 超期、冗余索引、没被用过的索引、可回收的磁盘空间 | `mt.ttl()`、`mt.dupIdx()`、`mt.unusedIdx()`、`mt.frag()` |
+
+下面是 MongoDB 7.0 上一个有问题的实例：fsyncLock 了没解锁（写入在排队），TTL 线程停了（`sessions` 超期了 5 个多小时），还有一个冗余索引。
 
 ```
 > mt.check()
@@ -582,40 +594,63 @@ mt.config({checkThresholds: {longOps: [600, 3600]}})      // 改本会话的默�
    host: db1
 version: 7.0.48
    role: PRIMARY (rs0)
- uptime: 2m 52s
-+-----------------------+--------+------------------------------------------------------------------+----------------------------------------------------------+
-| check                 | status | value                                                            | advice                                                   |
-+-----------------------+--------+------------------------------------------------------------------+----------------------------------------------------------+
-| 启动警告              | WARN   | 2 条：Access control is not enabled for the database. Read an... | mt.log({startup: true})                                  |
-| 写入被锁（fsyncLock） | CRIT   | 已锁                                                             | 确认不是备份等有意加的锁后：db.fsyncUnlock()             |
-| FCV 版本              | OK     | FCV 7.0，二进制 7.0                                              |                                                          |
-| 副本集成员            | OK     | 1 个成员，都正常                                                 | mt.repl()                                                |
-| 复制延迟              | OK     | 0s                                                               | mt.repl()                                                |
-| oplog 窗口            | INFO   | 2m 20s，还没写满（用了 0.9%），时间太短估不出写满后能覆盖多久    | mt.oplog()                                               |
-| 缓存使用率            | OK     | 0.6% (46.5 MB / 7.3 GB)                                          | mt.cache()                                               |
-| 缓存脏数据            | OK     | 0.0% (0 B)                                                       | mt.status()                                              |
-| 读写并发票据          | OK     | read 1/10, write 4/10                                            | mt.ps()                                                  |
-| 等锁队列              | WARN   | readers 0, writers 6                                             | mt.locks()                                               |
-| 连接数                | OK     | 37 / 8192 (0.5%)                                                 | mt.conns()                                               |
-| 磁盘空间（数据目录）  | OK     | 59.2% (34.8 GB / 58.8 GB)                                        | mt.dbs()                                                 |
-| 长时间运行的操作      | OK     | 没有超过 60 秒的                                                 |                                                          |
-| 等锁的操作            | WARN   | 3 个                                                             | mt.locks()                                               |
-| 长事务                | OK     | 没有开了 30 秒以上的                                             |                                                          |
-| 正在建的索引          | OK     | 0 个                                                             |                                                          |
-| TTL 线程              | WARN   | 已停止                                                           | 确认不是有意停的后：setParameter ttlMonitorEnabled: true |
-| profiler              | OK     | 没有库是 level 2                                                 |                                                          |
-| TTL 超期              | WARN   | 1 个超期 1 小时以上，最多 5h 32m                                 | mt.ttl()                                                 |
-| 冗余索引              | WARN   | 1 个，共 20.0 KB                                                 | mt.dupIdx()                                              |
-| 没被用过的索引        | INFO   | 只运行了 2m 52s，统计不够，满 7 天再看                           | mt.unusedIdx()                                           |
-| 可回收的磁盘空间      | OK     | 132.0 KB / 592.0 KB（22.3%）                                     |                                                          |
-+-----------------------+--------+------------------------------------------------------------------+----------------------------------------------------------+
-CRIT 1，WARN 6，OK 13，INFO 2 （逐个集合的检查：4/4 个集合）
+ uptime: 17s
++----------+-----------------------+--------+------------------------------------------------------------------+----------------------------------------------------------+
+| domain   | check                 | status | value                                                            | advice                                                   |
++----------+-----------------------+--------+------------------------------------------------------------------+----------------------------------------------------------+
+| 并发     | 写入被锁（fsyncLock） | CRIT   | 已锁                                                             | 确认不是备份等有意加的锁后：db.fsyncUnlock()             |
+|          | 读写并发票据          | OK     | read 1/10, write 4/10                                            | mt.ps()                                                  |
+|          | 等锁队列              | WARN   | readers 0, writers 6                                             | mt.locks()                                               |
+|          | 长时间运行的操作      | OK     | 没有超过 60 秒的                                                 |                                                          |
+|          | 等锁的操作            | WARN   | 3 个                                                             | mt.locks()                                               |
+|          | 正在建的索引          | OK     | 0 个                                                             |                                                          |
+| 连接     | 连接数                | OK     | 23 / 8192 (0.3%)                                                 | mt.conns()                                               |
+| 事务     | 长事务                | OK     | 没有开了 30 秒以上的                                             |                                                          |
+| 存储引擎 | 缓存使用率            | OK     | 0.0% (830.8 KB / 7.3 GB)                                         | mt.cache()                                               |
+|          | 缓存脏数据            | OK     | 0.0% (0 B)                                                       | mt.status()                                              |
+|          | 磁盘空间（数据目录）  | OK     | 44.3% (33.9 GB / 76.5 GB)                                        | mt.dbs()                                                 |
+| 复制     | 副本集成员            | OK     | 1 个成员，都正常                                                 | mt.repl()                                                |
+|          | 复制延迟              | OK     | 0s                                                               | mt.repl()                                                |
+|          | oplog 窗口            | INFO   | 1s，还没写满（用了 0.0%），时间太短估不出写满后能覆盖多久        | mt.oplog()                                               |
+| 实例配置 | 启动警告              | WARN   | 2 条：Access control is not enabled for the database. Read an... | mt.log({startup: true})                                  |
+|          | FCV 版本              | OK     | FCV 7.0，二进制 7.0                                              |                                                          |
+|          | TTL 线程              | WARN   | 已停止                                                           | 确认不是有意停的后：setParameter ttlMonitorEnabled: true |
+|          | profiler              | OK     | 没有库是 level 2                                                 |                                                          |
+| 集合     | TTL 超期              | WARN   | 1 个超期 1 小时以上，最多 5h 35m                                 | mt.ttl()                                                 |
+|          | 冗余索引              | WARN   | 1 个，共 20.0 KB                                                 | mt.dupIdx()                                              |
+|          | 没被用过的索引        | INFO   | 只运行了 17s，统计不够，满 7 天再看                              | mt.unusedIdx()                                           |
+|          | 可回收的磁盘空间      | OK     | 0 B / 200.0 KB（0.0%）                                           |                                                          |
++----------+-----------------------+--------+------------------------------------------------------------------+----------------------------------------------------------+
+
+── 按领域 ──
++----------+--------+----------------------+---------------------------+
+| domain   | status | checks               | detail                    |
++----------+--------+----------------------+---------------------------+
+| 并发     | CRIT   | CRIT 1，WARN 2，OK 3 |                           |
+| 连接     | OK     | OK 1                 |                           |
+| 事务     | OK     | OK 1                 |                           |
+| 存储引擎 | OK     | OK 3                 |                           |
+| 复制     | INFO   | INFO 1，OK 2         |                           |
+| 实例配置 | WARN   | WARN 2，OK 2         |                           |
+| 集合     | WARN   | WARN 2，INFO 1，OK 1 | 集合遍历：查了 3/3 个集合 |
++----------+--------+----------------------+---------------------------+
+
+── 下一步（只读的诊断命令，不会自动执行）──
+  1. 并发（CRIT）：mt.ps()，mt.locks()，mt.waits()
+  2. 实例配置（WARN）：mt.log({startup: true})，mt.ttl()
+  3. 集合（WARN）：mt.ttl()，mt.dupIdx()
+CRIT 1，WARN 6，OK 13，INFO 2 （逐个集合的检查：3/3 个集合）
 ```
 
 - 某一项查不了（比如没有权限）只把这一项标成 UNKNOWN，写上原因，其他项照常检查。
 - 逐库 / 逐集合的检查（profiler、TTL 超期、冗余索引、没被用过的索引、可回收空间）有一部分失败时：没发现问题也不报 OK，而是 UNKNOWN，value 写“查了 40/42 个集合，2 个失败”，advice 写第一个失败的集合和原因；有发现时照常 WARN，value 后面附上覆盖情况。列不出库（`listDatabases` 失败）时这几项都是 UNKNOWN。
 - SKIP 只表示不适用：单机上副本集相关的几项、存储引擎不是 WiredTiger 时的缓存两项。只能连 mongod，在 mongos 上只打印一行说明。
 - `{issues: true}` 显示 WARN、CRIT 和 UNKNOWN。
+- **领域的状态**取组内最坏的（CRIT > WARN > UNKNOWN > INFO > OK > SKIP）；组内有 UNKNOWN 或 SKIP 时，`detail` 另外写数量和原因，WARN 不会盖住 UNKNOWN。集合领域还写集合遍历查了几个集合，和检查项的个数分开。
+- **下一步**只列 CRIT、WARN 的领域，先 CRIT；命令按检查项写死在一张表里（上表最后一列），都是只读的诊断命令，L1 / L2 的在前；压力保护触发时 L3 的命令注明等压力缓解后再执行。会改东西的操作（`db.fsyncUnlock()`、`setParameter` 等）只在 `advice` 列里，带着前提，不进下一步。MongoTab 从不自动执行这些命令。
+- **结论**：全部没问题时写“没有发现问题”；有 UNKNOWN，或者因为 quick、压力保护没执行的 SKIP 时，写“检查不完整”，不说没有问题。不适用的 SKIP（比如单机上的复制）不算没查。
+- **`{domain}`**：只显示选中的领域，最后一行的计数也只算这些领域（`{issues: true}` 过滤之前）；不含 `collections` 时不做逐个集合的遍历，和 `quick` 一样是 L2。选了 `collections` 照样受 quick、压力保护、文件数保护和 `maxColls` / `budgetMs` 的限制。名字写错时在发任何请求之前报错。
+- 分组时 quick 或压力保护跳过的四项写成 SKIP，`value` 写原因；`{group: false}` 是原来的平铺表，不加 `domain` 列、不写各领域和下一步。
 - `advice` 列是建议或者进一步看的只读命令。会改东西的（解除 fsyncLock、打开 TTL 线程、改 profiler 级别、调大 oplog、compact）都先写了前提，比如 fsyncLock 可能是备份在用，要先确认；MongoTab 自己从不执行它们。
 - 逐个集合的四项（TTL 超期、冗余索引、没被用过的索引、可回收空间）共用一次遍历：每个库一次 `listCollections`，每个集合一次 `getIndexes`、一次 `$collStats`；运行满 7 天才查 `$indexStats`；每个 TTL 索引再查一次最老的文档。
 - 默认最多查 1000 个集合（`maxColls`）、30 秒（`budgetMs`），可以用 `mt.config()` 改；打开的文件和连接快到上限的 80% 也会停（这一条不能关）。按库名、集合名的顺序，到了就停下。没查到的集合不能算没问题：这几项没发现问题时是 UNKNOWN，value 写“只查了前 1000/15000 个集合（maxColls 1000）”；有发现时照常 WARN 并附上这句。最后一行写实际查了几个集合。

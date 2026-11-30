@@ -1740,6 +1740,51 @@ run('mt.check', function () { mt.check({ table: true }); }, [
   '| oplog 窗口 ', '| 缓存使用率 ', '| 连接数 ', '| 磁盘空间（数据目录） ', '| 冗余索引 ', '| WARN   | 1 个，共 ', '| 没被用过的索引 ', 'INFO', '| 可回收的磁盘空间 '
 ]);
 // 磁盘空间：阈值调到 0 时一定是 CRIT（值是 dbStats 的 fsUsedSize / fsTotalSize）
+// 按领域分组：_rows 直接给结果，检验领域状态（最坏的；UNKNOWN、SKIP 另写数量和原因）、下一步（只读命令，按 CHECK_NEXT，L1 / L2 在前，
+// 压力大时 L3 注明等缓解后）、结论（有 UNKNOWN 或没执行的 SKIP 时写检查不完整）
+run('mt.check domains', function () {
+  var rows = [
+    { key: 'fsync', status: 'CRIT', value: '已锁', advice: '确认不是备份等有意加的锁后：db.fsyncUnlock()' }, { key: 'queue', status: 'WARN', value: 'writers 6', advice: 'mt.locks()' },
+    { key: 'tickets', status: 'OK', value: 'x' }, { key: 'conns', status: 'SKIP', value: '不适用' }, { key: 'txns', status: 'OK', value: 'x' },
+    { key: 'cacheUsed', status: 'OK', value: 'x' }, { key: 'lag', status: 'WARN', value: '30s', advice: 'mt.repl()' }, { key: 'oplog', status: 'UNKNOWN', value: 'not authorized' },
+    { key: 'startup', status: 'INFO', value: 'x' }, { key: 'fcv', status: 'OK', value: 'x' },
+    { key: 'dupIdx', status: 'WARN', value: '1 个', advice: 'mt.dupIdx()' }, { key: 'frag', status: 'SKIP', value: 'quick: true，没查', notRun: true }
+  ];
+  var out = capOut(function () { mt.check({ quick: true, showCmd: false, _rows: rows }); });
+  print(/\| domain +\| check +\| status +\|/.test(out) && /\| 并发 +\| 写入被锁（fsyncLock） \| CRIT +\|/.test(out) && /\| +\| 等锁队列 +\| WARN +\|/.test(out) ? 'ok table' : out);
+  var dom = out.split('── 按领域 ──')[1] || '';
+  print(/\| 并发 +\| CRIT +\| CRIT 1，WARN 1，OK 1 +\|/.test(dom) && /\| 连接 +\| SKIP +\| SKIP 1 +\| SKIP 1：不适用 +\|/.test(dom) &&
+    /\| 复制 +\| WARN +\| WARN 1，UNKNOWN 1 +\| UNKNOWN 1：oplog 窗口（not authorized） +\|/.test(dom) && /\| 实例配置 +\| INFO +\| INFO 1，OK 1 +\|/.test(dom) &&
+    /\| 集合 +\| WARN +\| WARN 1，SKIP 1 +\| SKIP 1：quick: true，没查；集合遍历：没做 +\|/.test(dom) ? 'ok domains' : dom);
+  var nx = out.split('── 下一步（只读的诊断命令，不会自动执行）──')[1] || '';
+  print(/\n  1\. 并发（CRIT）：mt\.ps\(\)，mt\.locks\(\)，mt\.waits\(\)\n  2\. 复制（WARN）：mt\.repl\(\)，mt\.flow\(\)\n  3\. 集合（WARN）：mt\.dupIdx\(\)\n/.test(nx) && !/fsyncUnlock|setParameter/.test(nx) ? 'ok next' : nx);
+  print(/检查不完整：2 项没查（UNKNOWN 1），不能据此说没有问题/.test(out) && !/没有发现问题/.test(out) && /CRIT 1，WARN 3，UNKNOWN 1，OK 4，INFO 1，SKIP 2/.test(out) ? 'ok conclusion' : out);
+  // 压力大（票据 CRIT）时 L3 的命令注明等缓解后再执行
+  out = capOut(function () { mt.check({ quick: true, showCmd: false, _rows: [{ key: 'tickets', status: 'CRIT', value: 'x' }, { key: 'dupIdx', status: 'WARN', value: 'x' }] }); });
+  print(/  2\. 集合（WARN）：mt\.dupIdx\(\)（L3，等压力缓解后再执行）\n/.test(out) ? 'ok pressure L3' : out);
+  // 全部 OK（不适用的 SKIP 不算没查）：没有发现问题
+  out = capOut(function () { mt.check({ quick: true, showCmd: false, _rows: [{ key: 'fsync', status: 'OK', value: 'x' }, { key: 'members', status: 'SKIP', value: '不是副本集' }] }); });
+  print(/\n没有发现问题\n/.test(out) && !/下一步|检查不完整/.test(out) ? 'ok all ok' : out);
+  // domain + issues：主表按两者过滤，领域和计数按选中的领域、过滤之前算
+  out = capOut(function () { mt.check({ quick: true, showCmd: false, issues: true, domain: 'concurrency,replication', _rows: rows }); });
+  print(/\| 写入被锁（fsyncLock） \| CRIT/.test(out) && !/\| 读写并发票据 /.test(out) && !/冗余索引/.test(out) && /\| 并发 +\| CRIT +\| CRIT 1，WARN 1，OK 1 +\|/.test(out) &&
+    !/\| 集合 +\|/.test(out) && /\nCRIT 1，WARN 2，UNKNOWN 1，OK 1[ \n]/.test(out) ? 'ok domain issues' : out);
+  // {group: false}：原来的平铺表，没有 domain 列、按原来的顺序
+  out = capOut(function () { mt.check({ quick: true, showCmd: false, group: false, _rows: rows }); });
+  print(!/\| domain /.test(out) && !/按领域/.test(out) && /\| 写入被锁（fsyncLock） \| CRIT[^\n]*\n\| 等锁队列 /.test(out) ? 'ok group false' : out);
+}, ['ok table', 'ok domains', 'ok next', 'ok conclusion', 'ok pressure L3', 'ok all ok', 'ok domain issues', 'ok group false']);
+// 名字不对的领域在发任何请求之前报错；不含 collections 时不遍历集合（看服务端的命令计数）；选了 collections 也绕不过压力保护
+run('mt.check domain requests', function () {
+  var ms = function () { var c = db.serverStatus().metrics.commands, n = function (k) { var v = c[k] ? c[k].total : 0; return v != null && v.toNumber ? v.toNumber() : Number(v); }; return { li: n('listIndexes'), lc: n('listCollections'), rs: n('replSetGetStatus'), gl: n('getLog') }; };
+  var b = ms(), out = capOut(function () { try { mt.check({ domain: 'nope' }); } catch (e) { print(e.message); } }), a = ms();
+  print(/domain 可以是 'concurrency'、'connections'、'transactions'、'storage'、'replication'、'config'、'collections'（逗号隔开可以选几个），不是 nope/.test(out) && a.rs === b.rs && a.gl === b.gl ? 'ok bad domain' : JSON.stringify([b, a]) + out);
+  b = ms(); out = capOut(function () { mt.check({ domain: 'concurrency', showCmd: false }); }); a = ms();
+  print(a.li === b.li && a.lc === b.lc && a.rs > b.rs && /\| 并发 /.test(out) && !/\| 集合 /.test(out) ? 'ok no scan' : JSON.stringify([b, a]) + out);
+  b = ms(); out = capOut(function () { mt.check({ domain: 'collections', showCmd: false }); }); a = ms();
+  print(a.li > b.li ? 'ok scan' : JSON.stringify([b, a]) + out);
+  b = ms(); out = capOut(function () { mt.check({ domain: 'collections', showCmd: false, thresholds: { conns: [0, 0] } }); }); a = ms();
+  print(a.li === b.li && /\| 集合 +\| TTL 超期 +\| SKIP +\| 服务器压力大（连接数 是 CRIT），没查/.test(out) && /检查不完整：4 项没查/.test(out) ? 'ok pressure' : JSON.stringify([b, a]) + out);
+}, ['ok bad domain', 'ok no scan', 'ok scan', 'ok pressure']);
 run('mt.check disk', function () {
   var out = capOut(function () { mt.check({ quick: true, thresholds: { disk: [0, 0] }, table: true }); });
   print(/\| 磁盘空间（数据目录） +\| CRIT +\| [\d.]+% \([\d.]+ [KMGT]?B \/ [\d.]+ [KMGT]?B\) +\| mt\.dbs\(\) +\|/.test(out) && out.indexOf('改过的阈值：disk 0 / 0%') >= 0 ? 'ok disk crit' : out);
@@ -1752,7 +1797,7 @@ run('mt.check problems', function () {
 }, ['| 写入被锁（fsyncLock） | CRIT ', '| TTL 线程 ', '| WARN   | 已停止 ', 'quick: true']);
 run('mt.check issues only', function () {
   var o = capOut(function () { mt.check({ issues: true, quick: true }); });
-  print(/\| OK\s/.test(o) ? 'has ok' : 'no ok rows');
+  print(/\| OK\s/.test(o.split('── 按领域 ──')[0]) ? 'has ok' : 'no ok rows');   // 主表里没有 OK 的行（按领域那张表照样列出所有领域）
 }, ['no ok rows']);
 // 逐个集合的检查只遍历一次，超过 maxColls / budgetMs 就停下，没查到的算 UNKNOWN
 run('mt.check maxColls', function () { mt.check({ maxColls: 1, table: true }); }, [
@@ -1840,7 +1885,7 @@ run('timeout en', function () { mt.config({ lang: 'en' }); try { timeoutAll(func
 // 缓存、票据、等锁队列、连接数有 CRIT 时，默认跳过逐个集合的检查；{ignorePressure: true}（旧的名字 deep）照样做。用阈值把连接数调成 CRIT
 run('mt.check under pressure', function () {
   var out = capOut(function () { mt.check({ thresholds: { conns: [0, 0] }, table: true }); });
-  print(/（服务器压力大：连接数 是 CRIT，跳过了逐个集合的检查；mt\.check\(\{ignorePressure: true\}\) 照样做）/.test(out) && !/冗余索引/.test(out) ? 'skipped' : out);
+  print(/（服务器压力大：连接数 是 CRIT，跳过了逐个集合的检查；mt\.check\(\{ignorePressure: true\}\) 照样做）/.test(out) && /\| 冗余索引 +\| SKIP +\| 服务器压力大（连接数 是 CRIT），没查/.test(out) ? 'skipped' : out);
   out = capOut(function () { mt.check({ thresholds: { conns: [0, 0] }, ignorePressure: true, table: true }); });
   print(/（逐个集合的检查：\d+\/\d+ 个集合）/.test(out) && /冗余索引/.test(out) ? 'ignorePressure runs it' : out);
   out = capOut(function () { mt.check({ thresholds: { conns: [0, 0] }, deep: true, table: true }); });
