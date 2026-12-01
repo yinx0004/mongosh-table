@@ -1872,6 +1872,9 @@ run('mt.check domains', function () {
   // 压力大（票据 CRIT）时 L3 的命令注明等缓解后再执行
   out = capOut(function () { mt.check({ quick: true, showCmd: false, _rows: [{ key: 'tickets', status: 'CRIT', value: 'x' }, { key: 'dupIdx', status: 'WARN', value: 'x' }] }); });
   print(/  2\. 集合（WARN）：mt\.dupIdx\(\)（L3，等压力缓解后再执行）\n/.test(out) ? 'ok pressure L3' : out);
+  // 建索引推荐 mt.builds()；TTL 超期推荐 mt.ttl({detail: true})（overdueSecs 只有 detail 才有），它是 L3，压力大时同样注明
+  out = capOut(function () { mt.check({ quick: true, showCmd: false, _rows: [{ key: 'tickets', status: 'CRIT', value: 'x' }, { key: 'builds', status: 'WARN', value: 'x' }, { key: 'ttlOverdue', status: 'WARN', value: 'x' }] }); });
+  print(/  1\. 并发（CRIT）：[^\n]*mt\.builds\(\)/.test(out) && !/mt\.builds\(\)（L3/.test(out) && /  2\. 集合（WARN）：mt\.ttl\(\{detail: true\}\)（L3，等压力缓解后再执行）\n/.test(out) ? 'ok builds ttl next' : out);
   // 全部 OK（不适用的 SKIP 不算没查）：没有发现问题
   out = capOut(function () { mt.check({ quick: true, showCmd: false, _rows: [{ key: 'fsync', status: 'OK', value: 'x' }, { key: 'members', status: 'SKIP', value: '不是副本集' }] }); });
   print(/\n没有发现问题\n/.test(out) && !/下一步|检查不完整/.test(out) ? 'ok all ok' : out);
@@ -1882,7 +1885,7 @@ run('mt.check domains', function () {
   // {group: false}：原来的平铺表，没有 domain 列、按原来的顺序
   out = capOut(function () { mt.check({ quick: true, showCmd: false, group: false, _rows: rows }); });
   print(!/\| domain /.test(out) && !/按领域/.test(out) && /\| 写入被锁（fsyncLock） \| CRIT[^\n]*\n\| 等锁队列 /.test(out) ? 'ok group false' : out);
-}, ['ok table', 'ok domains', 'ok next', 'ok conclusion', 'ok pressure L3', 'ok all ok', 'ok domain issues', 'ok group false']);
+}, ['ok table', 'ok domains', 'ok next', 'ok conclusion', 'ok pressure L3', 'ok builds ttl next', 'ok all ok', 'ok domain issues', 'ok group false']);
 // 名字不对的领域在发任何请求之前报错；不含 collections 时不遍历集合（看服务端的命令计数）；选了 collections 也绕不过压力保护
 run('mt.check domain requests', function () {
   var ms = function () { var c = db.serverStatus().metrics.commands, n = function (k) { var v = c[k] ? c[k].total : 0; return v != null && v.toNumber ? v.toNumber() : Number(v); }; return { li: n('listIndexes'), lc: n('listCollections'), rs: n('replSetGetStatus'), gl: n('getLog') }; };
