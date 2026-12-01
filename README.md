@@ -534,7 +534,8 @@ pressureGuard: cacheUsed 78.0%（CRIT ≥ 60%）
 
 - **`{ignorePressure: true}` 照样执行**：只跳过压力保护，`maxTimeMS`、`maxColls` / `budgetMs`、打开文件数、`maxEntries`、`maxBytes` 这些限制照旧。`mt.desc()`、`mt.bigdocs()` 原有的 `force` 是跳过抽样前的检查，和这个无关，也不绕过压力保护。`mt.check()` 原来的 `{deep: true}` 还能用。
 - **看的是连上的这个节点**：L3、L4 的命令也在它上面执行，所以到从节点上跑时看的是从节点的压力。mongos 上没有缓存和票据（它们在各分片上），只看得到连接数，8.0 起还有 mongos 自己的锁队列，看不到的在表头的 `unknown` 里写明没算；`mt.shards()` 读的是配置服务器。
-- **拿不到的项不拦**：老版本、mongos 上没有的项写在 `unknown` 里。没有权限执行 `serverStatus` 时写一行说明，照常执行。
+- **个别项拿不到的不拦**：老版本、mongos 上没有的项写在 `unknown` 里，按拿到的几项判断。
+- **整个检查做不了时是 UNKNOWN，和 CRIT 一样处理**：`serverStatus` 失败（超时、网络错误、没有权限），或者五项一项都拿不到时，看不出压力，就不当作没有压力：能降级的降级，不能降级的不执行，表头的 `pressureGuard` 写 `UNKNOWN` 和原因。确实要执行时加 `{ignorePressure: true}`，其他限制照旧。
 - 检查本身是一次 `serverStatus`（不取 `repl`、`metrics`、`locks` 这几段），开销是 L1；不在压力大的时候什么都不多打印。
 - `mt.help('名字')` 的“开销”一段里有一行“压力大时”，写明这个命令会怎么做。
 
@@ -2353,6 +2354,7 @@ heartbeatIntervalMillis: 2000
 - 成员的四种能力分开算：能投票、合格的候选人、能确认 majority 写入、在线的非延迟数据副本。按实测（3.6～8.0）：
   - RECOVERING 能投票；维护模式的 RECOVERING 还在复制、能确认写入，数据太旧的不复制，只看状态分不出来，所以能不能确认写入算不明。ROLLBACK 同样处理。
   - STARTUP2 能投票、不能确认写入。5.0 起新加的成员初始同步完成前不投票，`rs.conf()` 里看不出来，按 `rs.status()` 的投票成员数认出来；已有成员重新做初始同步时照样投票。
+- 先确认 `rs.conf()` 和 `rs.status()` 是同一版配置：`rs.status()` 里自己那一项的 `configVersion` 和 `rs.conf()` 的 `version` 不一样（两次读取之间 reconfig 了）或找不到时，现在的选举、majority 写入和场景模拟都写 UNKNOWN，最后提示稍后再看，不拿两边的计数对照。
 - 拿不准的成员（不在 `rs.status()` 里、配置版本不同、状态认不出）按能、不能各算一遍，一样就照写，不一样写 UNKNOWN 或范围；`rs.status()` 取不到时场景按配置算。
 - `remove` 只改内存里的配置副本，再检查结果配置：一个成员不剩、没有投票成员、只剩仲裁、没有 priority > 0、写关注模式用到的标签一个成员都没有了（MongoDB 会拒绝），写 INVALID；标签的值不够（配置能改，但用这个模式的写入会失败）、4.4 起一次移除多个投票成员（要分几次 reconfig）、移除主节点（先 stepDown）、5.0 起会改变隐含的默认写关注（要先 setDefaultRWConcern），写在提示里。
 - `domain` 没有默认值（各处用的标签名不一样：dc、region、zone、rack）。没有这个标签的成员各自单独算一个故障域，并提示结果可能偏乐观；所有成员都没有时报错，列出配置里的标签键。
