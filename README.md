@@ -501,7 +501,7 @@ mt.ps() — 正在执行的操作    MySQL: SHOW PROCESSLIST
 
 ### 压力保护
 
-实际执行的是 L3、L4 的路径时，命令先执行一次 `serverStatus`，看和 `mt.check()` 一样的五项：缓存使用率、缓存脏数据、读写票据、等锁队列、连接数，阈值也一样（CRIT 那一档，`mt.config({checkThresholds})` 和 `{thresholds}` 能改）。有一项是 CRIT 时，能降级的降级，不能降级的不执行：
+实际执行的是 L3、L4 的路径时，命令先执行一次 `serverStatus`，看和 `mt.check()` 一样的五项：缓存使用率、缓存脏数据、读写票据、等锁队列、连接数，阈值也一样（CRIT 那一档，`mt.config({checkThresholds})` 和 `{thresholds}` 能改）。这些是 MongoTab 自己的判断线：缓存两项的 CRIT 对齐 WiredTiger 默认的驱逐触发线（95%、20%），但不读实例实际配置的值，实际的看 `mt.engine()` 的 `thresholds`。有一项是 CRIT 时，能降级的降级，不能降级的不执行：
 
 | 命令 | 压力大时 |
 |---|---|
@@ -533,7 +533,7 @@ pressureGuard: cacheUsed 78.0%（CRIT ≥ 60%）
 ```
 
 - **`{ignorePressure: true}` 照样执行**：只跳过压力保护，`maxTimeMS`、`maxColls` / `budgetMs`、打开文件数、`maxEntries`、`maxBytes` 这些限制照旧。`mt.desc()`、`mt.bigdocs()` 原有的 `force` 是跳过抽样前的检查，和这个无关，也不绕过压力保护。`mt.check()` 原来的 `{deep: true}` 还能用。
-- **看的是连上的这个节点**：L3、L4 的命令也在它上面执行，所以到从节点上跑时看的是从节点的压力。mongos 上没有缓存和票据（它们在各分片上），只看得到连接数，8.0 起还有 mongos 自己的锁队列，看不到的在表头的 `unknown` 里写明没算；`mt.shards()` 读的是配置服务器。
+- **看的是连上的这个节点**：L3、L4 的命令也在它上面执行，所以到从节点上跑时看的是从节点的压力。mongos 上没有缓存和票据（它们在各分片上），只看得到连接数，8.0 起还有 mongos 自己的锁队列，看不到的在表头的 `unknown` 里写明没算，`scope` 一行写明看的只是这个 mongos：**它不代表各分片的压力**，而经 mongos 逐个集合的命令（`mt.colls()`、`mt.frag()` 等）会发到各分片。要看分片的压力，连到分片的成员上执行。`mt.shards()` 读的是配置服务器。
 - **个别项拿不到的不拦**：老版本、mongos 上没有的项写在 `unknown` 里，按拿到的几项判断。
 - **整个检查做不了时是 UNKNOWN，和 CRIT 一样处理**：`serverStatus` 失败（超时、网络错误、没有权限），或者五项一项都拿不到时，看不出压力，就不当作没有压力：能降级的降级，不能降级的不执行，表头的 `pressureGuard` 写 `UNKNOWN` 和原因。确实要执行时加 `{ignorePressure: true}`，其他限制照旧。
 - 检查本身是一次 `serverStatus`（不取 `repl`、`metrics`、`locks` 这几段），开销是 L1；不在压力大的时候什么都不多打印。
@@ -563,7 +563,7 @@ mt.config({checkThresholds: {longOps: [600, 3600]}})      // 改本会话的默�
 | 副本集成员 | `rs.status()` | | 有成员不是 PRIMARY / SECONDARY / ARBITER，或 health 不是 1 | |
 | 复制延迟 | 最大的 lagSecs；延迟成员只算超出设定延迟的部分 | ≥ 10 秒 | ≥ 60 秒 | `lag` |
 | oplog 窗口 | 最早到最晚一条；没写满时按估算的写满后能覆盖多久判断，运行不到 1 小时估不出，是 INFO | < 24 小时 | < 3 小时 | `oplog`（小时，越低越坏） |
-| 缓存使用率 / 缓存脏数据 | WiredTiger 缓存 | ≥ 90% / ≥ 10% | ≥ 95% / ≥ 20% | `cacheUsed` / `cacheDirty` |
+| 缓存使用率 / 缓存脏数据 | WiredTiger 缓存。CRIT 是 MongoTab 的判断线，对齐 WiredTiger 默认的 `eviction_trigger` 95%、`eviction_dirty_trigger` 20%，不读实际配置；实际的看 `mt.engine()` 的 `thresholds` | ≥ 90% / ≥ 10% | ≥ 95% / ≥ 20% | `cacheUsed` / `cacheDirty` |
 | 读写并发票据 | 已用 / 总数（7.0 起总数会自动调整，比的是当时的总数） | ≥ 80% | ≥ 95% | `tickets` |
 | 等锁队列 | `globalLock.currentQueue` 读 + 写 | ≥ 5 | ≥ 50 | `queue` |
 | 连接数 | current / (current + available) | ≥ 80% | ≥ 95% | `conns` |
@@ -572,20 +572,20 @@ mt.config({checkThresholds: {longOps: [600, 3600]}})      // 改本会话的默�
 | 等锁的操作 / 长事务 | `waitingForLock` / 开了 30 秒以上 | 有 | | 长事务：`txns`（秒） |
 | TTL 线程 / profiler | `ttlMonitorEnabled` / 有库是 level 2 | 停了 / 有 | | |
 | 正在建的索引 | `currentOp` | INFO | | |
-| TTL 超期 | 同 `mt.ttl()` | 超期 1 小时以上 | | `ttlOverdue`（秒） |
+| TTL 超期 | 同 `mt.ttl({detail: true})` | 超期 1 小时以上 | | `ttlOverdue`（秒） |
 | 冗余索引 | 同 `mt.dupIdx()` | 有 | | |
 | 没被用过的索引 | 同 `mt.unusedIdx()`，不算 unique / ttl / 分片键，计数不满 7 天的也不算 | 有（运行不满 7 天只给 INFO） | | |
 | 可回收的磁盘空间 | 同 `mt.frag()`，所有用户库合计 | 超过 30% 且超过 1 GB | | `frag`（%）、`fragMinGB` |
 
 | 领域（`domain`） | 检查项 | 有问题时下一步看 |
 |---|---|---|
-| 并发 `concurrency` | 写入被锁、读写并发票据、等锁队列、长时间运行的操作、等锁的操作、正在建的索引 | `mt.ps()`、`mt.locks()`、`mt.waits()` |
+| 并发 `concurrency` | 写入被锁、读写并发票据、等锁队列、长时间运行的操作、等锁的操作、正在建的索引 | `mt.ps()`、`mt.locks()`、`mt.waits()`、`mt.builds()` |
 | 连接 `connections` | 连接数 | `mt.conns()` |
 | 事务 `transactions` | 长事务 | `mt.txns()` |
 | 存储引擎 `storage` | 缓存使用率、缓存脏数据、磁盘空间 | `mt.engine()`、`mt.cache()`、`mt.dbs()`、`mt.colls()` |
 | 复制 `replication` | 副本集成员、复制延迟、oplog 窗口 | `mt.repl()`、`mt.rsconf()`、`mt.flow()`、`mt.oplog()` |
 | 实例配置 `config` | 启动警告、FCV 版本、TTL 线程、profiler | `mt.log({startup: true})`、`mt.host()`、`mt.ttl()`、`mt.profile()` |
-| 集合 `collections` | TTL 超期、冗余索引、没被用过的索引、可回收的磁盘空间 | `mt.ttl()`、`mt.dupIdx()`、`mt.unusedIdx()`、`mt.frag()` |
+| 集合 `collections` | TTL 超期、冗余索引、没被用过的索引、可回收的磁盘空间 | `mt.ttl({detail: true})`、`mt.dupIdx()`、`mt.unusedIdx()`、`mt.frag()` |
 
 下面是 MongoDB 7.0 上一个有问题的实例：fsyncLock 了没解锁（写入在排队），TTL 线程停了（`sessions` 超期了 5 个多小时），还有一个冗余索引。
 
@@ -617,7 +617,7 @@ version: 7.0.48
 |          | FCV 版本              | OK     | FCV 7.0，二进制 7.0                                              |                                                          |
 |          | TTL 线程              | WARN   | 已停止                                                           | 确认不是有意停的后：setParameter ttlMonitorEnabled: true |
 |          | profiler              | OK     | 没有库是 level 2                                                 |                                                          |
-| 集合     | TTL 超期              | WARN   | 1 个超期 1 小时以上，最多 5h 35m                                 | mt.ttl()                                                 |
+| 集合     | TTL 超期              | WARN   | 1 个超期 1 小时以上，最多 5h 35m                                 | mt.ttl({detail: true})                                   |
 |          | 冗余索引              | WARN   | 1 个，共 20.0 KB                                                 | mt.dupIdx()                                              |
 |          | 没被用过的索引        | INFO   | 只运行了 17s，统计不够，满 7 天再看                              | mt.unusedIdx()                                           |
 |          | 可回收的磁盘空间      | OK     | 0 B / 200.0 KB（0.0%）                                           |                                                          |
@@ -639,7 +639,7 @@ version: 7.0.48
 ── 下一步（只读的诊断命令，不会自动执行）──
   1. 并发（CRIT）：mt.ps()，mt.locks()，mt.waits()
   2. 实例配置（WARN）：mt.log({startup: true})，mt.ttl()
-  3. 集合（WARN）：mt.ttl()，mt.dupIdx()
+  3. 集合（WARN）：mt.ttl({detail: true})，mt.dupIdx()
 CRIT 1，WARN 6，OK 13，INFO 2 （逐个集合的检查：3/3 个集合）
 ```
 

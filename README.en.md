@@ -498,7 +498,7 @@ Levels that change with an option are given in parentheses, such as `L2 (history
 
 ### Pressure guard
 
-When the path a command actually runs is L3 or L4, it first runs one `serverStatus` and looks at the same five items as `mt.check()`: cache used, cache dirty, read / write tickets, the lock queue and connections, with the same thresholds (the CRIT level; change them with `mt.config({checkThresholds})` or `{thresholds}`). When any of them is CRIT, a command that can fall back to something lighter does so, and one that cannot does not run:
+When the path a command actually runs is L3 or L4, it first runs one `serverStatus` and looks at the same five items as `mt.check()`: cache used, cache dirty, read / write tickets, the lock queue and connections, with the same thresholds (the CRIT level; change them with `mt.config({checkThresholds})` or `{thresholds}`). These are MongoTab's own lines: the two cache CRITs match WiredTiger's default eviction triggers (95%, 20%), but the values configured on the instance are not read; see `thresholds` in `mt.engine()` for those. When any of them is CRIT, a command that can fall back to something lighter does so, and one that cannot does not run:
 
 | Command | Under pressure |
 |---|---|
@@ -530,7 +530,7 @@ pressureGuard: cacheUsed 78.0% (CRIT ≥ 60%)
 ```
 
 - **`{ignorePressure: true}` runs it anyway**: it skips only the pressure guard; `maxTimeMS`, `maxColls` / `budgetMs`, the open-file limit, `maxEntries` and `maxBytes` still apply. The existing `force` of `mt.desc()` and `mt.bigdocs()` skips the checks before sampling, has nothing to do with this, and does not skip the pressure guard. The old `{deep: true}` of `mt.check()` still works.
-- **It looks at the node you are connected to**: that is where L3 and L4 commands run, so on a secondary it is the secondary's pressure. mongos has no cache or ticket figures (those are on the shards): it shows connections, and from 8.0 its own lock queue, and `unknown` in the header says what was not counted. `mt.shards()` reads the config servers.
+- **It looks at the node you are connected to**: that is where L3 and L4 commands run, so on a secondary it is the secondary's pressure. mongos has no cache or ticket figures (those are on the shards): it shows connections, and from 8.0 its own lock queue, `unknown` in the header says what was not counted, and a `scope` line says only this mongos was checked: **it does not stand for the pressure on the shards**, while per-collection commands through mongos (`mt.colls()`, `mt.frag()`...) go to the shards. To see a shard's pressure, connect to its members. `mt.shards()` reads the config servers.
 - **Single missing items do not block**: items an older version or mongos does not have are listed under `unknown`, and the rest decide.
 - **When the check cannot be made at all, the pressure is UNKNOWN and handled like CRIT**: if `serverStatus` fails (timeout, network error, no privilege), or none of the five items is there, the pressure cannot be seen, so it is not taken as no pressure: what can be degraded is degraded, the rest does not run, and `pressureGuard` in the header says `UNKNOWN` and why. To run it anyway add `{ignorePressure: true}`; the other limits still apply.
 - The check itself is one `serverStatus` (without the `repl`, `metrics` and `locks` sections), an L1 cost; when nothing is under pressure, nothing extra is printed.
@@ -560,7 +560,7 @@ mt.config({checkThresholds: {longOps: [600, 3600]}})      // change the session'
 | Replica set members | `rs.status()` | | a member not PRIMARY / SECONDARY / ARBITER, or health != 1 | |
 | Replication lag | largest lagSecs; delayed members count only the lag beyond their configured delay | >= 10 s | >= 60 s | `lag` |
 | Oplog window | oldest to newest entry; when the oplog is not full, the estimate of how much a full oplog covers; INFO when it has run less than an hour to estimate | < 24 h | < 3 h | `oplog` (hours, lower is worse) |
-| Cache used / cache dirty | WiredTiger cache | >= 90% / >= 10% | >= 95% / >= 20% | `cacheUsed` / `cacheDirty` |
+| Cache used / cache dirty | WiredTiger cache. CRIT is MongoTab's own line, set to WiredTiger's default `eviction_trigger` 95% and `eviction_dirty_trigger` 20%; the configured values are not read, see `thresholds` in `mt.engine()` | >= 90% / >= 10% | >= 95% / >= 20% | `cacheUsed` / `cacheDirty` |
 | Read/write tickets | in use / total (from 7.0 the total adjusts itself; the current total is used) | >= 80% | >= 95% | `tickets` |
 | Lock queue | `globalLock.currentQueue` readers + writers | >= 5 | >= 50 | `queue` |
 | Connections | current / (current + available) | >= 80% | >= 95% | `conns` |
@@ -569,20 +569,20 @@ mt.config({checkThresholds: {longOps: [600, 3600]}})      // change the session'
 | Lock waits / long transactions | `waitingForLock` / open 30+ s | any | | long transactions: `txns` (seconds) |
 | TTL thread / profiler | `ttlMonitorEnabled` / a database at level 2 | stopped / any | | |
 | Index builds | `currentOp` | INFO | | |
-| TTL overdue | as in `mt.ttl()` | overdue by over 1 hour | | `ttlOverdue` (seconds) |
+| TTL overdue | as in `mt.ttl({detail: true})` | overdue by over 1 hour | | `ttlOverdue` (seconds) |
 | Redundant indexes | as in `mt.dupIdx()` | any | | |
 | Unused indexes | as in `mt.unusedIdx()`, not unique / ttl / shard key, nor indexes counted for under 7 days | any (only INFO before 7 days of uptime) | | |
 | Reusable disk space | as in `mt.frag()`, all user databases | over 30% and over 1 GB | | `frag` (%), `fragMinGB` |
 
 | Domain (`domain`) | Checks | Next when it has problems |
 |---|---|---|
-| `concurrency` | writes locked, read/write tickets, lock queue, long-running operations, operations waiting for locks, index builds | `mt.ps()`, `mt.locks()`, `mt.waits()` |
+| `concurrency` | writes locked, read/write tickets, lock queue, long-running operations, operations waiting for locks, index builds | `mt.ps()`, `mt.locks()`, `mt.waits()`, `mt.builds()` |
 | `connections` | connections | `mt.conns()` |
 | `transactions` | long transactions | `mt.txns()` |
 | `storage` | cache used, dirty cache, disk space | `mt.engine()`, `mt.cache()`, `mt.dbs()`, `mt.colls()` |
 | `replication` | replica set members, replication lag, oplog window | `mt.repl()`, `mt.rsconf()`, `mt.flow()`, `mt.oplog()` |
 | `config` | startup warnings, FCV, TTL thread, profiler | `mt.log({startup: true})`, `mt.host()`, `mt.ttl()`, `mt.profile()` |
-| `collections` | TTL overdue, redundant indexes, unused indexes, reusable disk space | `mt.ttl()`, `mt.dupIdx()`, `mt.unusedIdx()`, `mt.frag()` |
+| `collections` | TTL overdue, redundant indexes, unused indexes, reusable disk space | `mt.ttl({detail: true})`, `mt.dupIdx()`, `mt.unusedIdx()`, `mt.frag()` |
 
 A MongoDB 7.0 instance with problems: fsyncLock left on (writes queue behind it), the TTL thread stopped (`sessions` over 5 hours overdue), and a redundant index.
 
@@ -614,7 +614,7 @@ version: 7.0.48
 |              | FCV                         | OK     | FCV 7.0, binary 7.0                                              |                                                                 |
 |              | TTL thread                  | WARN   | stopped                                                          | unless stopped on purpose: setParameter ttlMonitorEnabled: true |
 |              | Profiler                    | OK     | no database at level 2                                           |                                                                 |
-| collections  | TTL overdue                 | WARN   | 1 overdue by over 1 hour, worst 5h 35m                           | mt.ttl()                                                        |
+| collections  | TTL overdue                 | WARN   | 1 overdue by over 1 hour, worst 5h 35m                           | mt.ttl({detail: true})                                          |
 |              | Redundant indexes           | WARN   | 1, 20.0 KB in total                                              | mt.dupIdx()                                                     |
 |              | Unused indexes              | INFO   | up only 28s; check again after 7 days                            | mt.unusedIdx()                                                  |
 |              | Reusable disk space         | OK     | 0 B / 200.0 KB (0.0%)                                            |                                                                 |
@@ -636,7 +636,7 @@ version: 7.0.48
 ── next steps (read-only diagnostics, never run automatically) ──
   1. concurrency (CRIT): mt.ps(), mt.locks(), mt.waits()
   2. config (WARN): mt.log({startup: true}), mt.ttl()
-  3. collections (WARN): mt.ttl(), mt.dupIdx()
+  3. collections (WARN): mt.ttl({detail: true}), mt.dupIdx()
 CRIT 1, WARN 6, OK 13, INFO 2 (per-collection checks: 3/3 collections)
 ```
 

@@ -188,7 +188,8 @@
         override: '加 {ignorePressure: true} 照样执行：只跳过压力保护，maxTimeMS、maxColls / budgetMs、打开文件数、maxEntries 等限制照旧',
         forced: '按 {ignorePressure: true} 照样执行',
         noCheck: 'UNKNOWN：serverStatus 失败（{0}），看不出实例的压力，按 CRIT 一样处理',
-        noFields: 'UNKNOWN：serverStatus 里缓存、票据、锁队列、连接数一项都没有，看不出实例的压力，按 CRIT 一样处理'
+        noFields: 'UNKNOWN：serverStatus 里缓存、票据、锁队列、连接数一项都没有，看不出实例的压力，按 CRIT 一样处理',
+        mongosScope: '看的只是这个 mongos 自己（连接数，8.0 起还有它的锁队列），不代表各分片的压力；经 mongos 逐个集合的命令会发到各分片'
       },
       wt: {
         rate: 'waitMs/s 是这段时间里所有线程等的时间加起来 ÷ 秒数，1000 大约相当于一直有 1 个线程在等；waits/s 是这段时间里的等待次数',
@@ -198,8 +199,8 @@
         oldTickets: '7.0 之前没有票据排队的次数和时间，只看得到现在用了几个（now：用了几个 / 一共几个）',
         ticketsOut: '{0} 票据现在全用完了，新的操作要排队：用 mt.ps() 看是哪些操作占着',
         lagged: 'flow control 正在限流（isLagged）：多数派提交点落后太多，主节点的写入被限速，用 mt.flow() 看',
-        cacheFull: '缓存用了 {0}，到了驱逐触发线（默认 95%）：应用线程要帮忙驱逐，这部分时间算在它们自己的耗时里',
-        cacheDirty: '脏数据占缓存的 {0}，到了 eviction_dirty_trigger（默认 20%）：应用线程要帮忙把脏页写回',
+        cacheFull: '缓存用了 {0}，到了 MongoTab 的判断线 95%（WiredTiger 默认的 eviction_trigger 也是 95%，实际配置的看 mt.engine() 的 thresholds）：过了实际的触发线，应用线程要帮忙驱逐，这部分时间算在它们自己的耗时里',
+        cacheDirty: '脏数据占缓存的 {0}，到了 MongoTab 的判断线 20%（WiredTiger 默认的 eviction_dirty_trigger 也是 20%，实际配置的看 mt.engine() 的 thresholds）：过了实际的触发线，应用线程要帮忙把脏页写回',
         cacheTimeout: '有操作等缓存空间等到了超时（timedOutForCache）',
         more: '细看：锁 mt.locks()，票据和缓存 mt.engine()，flow control mt.flow()，写冲突 mt.conflicts()，正在执行的操作 mt.ps()'
       },
@@ -657,6 +658,8 @@
         th: {
           units: { s: '秒', h: '小时', n: '个', '%': '%', GB: 'GB' },
           desc: { oplog: 'oplog 窗口（越低越坏）', longOps: '操作运行了多久', txns: '事务开了多久', ttlOverdue: 'TTL 超期多久',
+            cacheUsed: '缓存使用率。MongoTab 的判断线（压力保护用同一档 CRIT），默认对齐 WiredTiger 默认的 eviction_trigger 95%，不读实际配置；实际的看 mt.engine()',
+            cacheDirty: '缓存脏数据。MongoTab 的判断线（压力保护用同一档 CRIT），默认对齐 WiredTiger 默认的 eviction_dirty_trigger 20%，不读实际配置；实际的看 mt.engine()',
             frag: '可回收空间占比', fragMinGB: '可回收空间至少这么大才报' },
           head: '阈值（WARN / CRIT；只有一个数的只报 WARN）：',
           was: '（默认 {0}）',
@@ -933,7 +936,8 @@
         override: 'add {ignorePressure: true} to run it anyway: that skips only the pressure guard; maxTimeMS, maxColls / budgetMs, the open-file limit, maxEntries and the other limits still apply',
         forced: 'run anyway because of {ignorePressure: true}',
         noCheck: 'UNKNOWN: serverStatus failed ({0}), so the pressure is unknown and handled the same as CRIT',
-        noFields: 'UNKNOWN: serverStatus has none of cache, tickets, lock queue or connections, so the pressure is unknown and handled the same as CRIT'
+        noFields: 'UNKNOWN: serverStatus has none of cache, tickets, lock queue or connections, so the pressure is unknown and handled the same as CRIT',
+        mongosScope: 'this checks only this mongos itself (connections, and from 8.0 its lock queue), not the pressure on the shards; per-collection commands through mongos go to the shards'
       },
       wt: {
         rate: 'waitMs/s is the time all threads spent waiting in this period ÷ seconds, so 1000 is about one thread waiting the whole time; waits/s is the number of waits in this period',
@@ -943,8 +947,8 @@
         oldTickets: 'before 7.0 there are no counts or times for queueing on tickets, only how many are in use now (now: in use / total)',
         ticketsOut: 'all {0} tickets are in use now, so new operations queue: see which operations hold them with mt.ps()',
         lagged: 'flow control is throttling (isLagged): the majority commit point is too far behind, so writes on the primary are rate-limited; see mt.flow()',
-        cacheFull: 'the cache is {0} full, at the eviction trigger (95% by default): application threads have to help evict, and that time counts toward their own duration',
-        cacheDirty: 'dirty data is {0} of the cache, at eviction_dirty_trigger (20% by default): application threads have to help write dirty pages back',
+        cacheFull: "the cache is {0} full, at MongoTab's 95% line (WiredTiger's default eviction_trigger is also 95%; see thresholds in mt.engine() for the configured one): past the real trigger, application threads have to help evict, and that time counts toward their own duration",
+        cacheDirty: "dirty data is {0} of the cache, at MongoTab's 20% line (WiredTiger's default eviction_dirty_trigger is also 20%; see thresholds in mt.engine() for the configured one): past the real trigger, application threads have to help write dirty pages back",
         cacheTimeout: 'some operations timed out waiting for space in the cache (timedOutForCache)',
         more: 'for details: locks mt.locks(), tickets and cache mt.engine(), flow control mt.flow(), write conflicts mt.conflicts(), running operations mt.ps()'
       },
@@ -1400,7 +1404,9 @@
         th: {
           units: { s: 's', h: 'h', n: '', '%': '%', GB: 'GB' },
           desc: { oplog: 'Oplog window (lower is worse)', longOps: 'how long an operation has run', txns: 'how long a transaction has been open',
-            ttlOverdue: 'how long TTL deletes are overdue', frag: 'share of reusable space', fragMinGB: 'reusable space must be at least this big' },
+            ttlOverdue: 'how long TTL deletes are overdue', frag: 'share of reusable space', fragMinGB: 'reusable space must be at least this big',
+            cacheUsed: "cache used. MongoTab's own line (the pressure guard uses the same CRIT), set to match WiredTiger's default eviction_trigger of 95%; the configured value is not read, see mt.engine()",
+            cacheDirty: "dirty cache. MongoTab's own line (the pressure guard uses the same CRIT), set to match WiredTiger's default eviction_dirty_trigger of 20%; the configured value is not read, see mt.engine()" },
           head: 'Thresholds (WARN / CRIT; keys with one number only WARN):',
           was: ' (default {0})',
           notObj: '{0} must be an object, e.g. {lag: [30, 300], oplog: [48, 6]}',
@@ -8126,7 +8132,7 @@
         try {
           var od = ttlRowsAll.filter(function (x) { return x.overdueSecs !== '' && x.overdueSecs > th.ttlOverdue[0]; });
           var max = od.reduce(function (mx, x) { return Math.max(mx, x.overdueSecs); }, 0);
-          finish('ttlOverdue', tk, { kinds: ['list', 'ix', 'ttl'], n: cnt.ttl }, od.length ? 'WARN' : 'OK', ck.ttlOverdue(od.length, durText(max), secText(th.ttlOverdue[0], cfg.lang)), od.length ? 'mt.ttl()' : '');
+          finish('ttlOverdue', tk, { kinds: ['list', 'ix', 'ttl'], n: cnt.ttl }, od.length ? 'WARN' : 'OK', ck.ttlOverdue(od.length, durText(max), secText(th.ttlOverdue[0], cfg.lang)), od.length ? 'mt.ttl({detail: true})' : '');
         } catch (e) { ckFail('ttlOverdue', e); }
         try {
           var bytes = dup.reduce(function (s0, x) { return s0 + x.w; }, 0);
@@ -8320,11 +8326,11 @@
   // 每一项有问题时下一步看的只读诊断命令：按键写死，不从 advice 的文字里解析；会改东西的操作不在这里（表里的 advice 照旧写着，带前提）
   var CHECK_NEXT = {
     fsync: ['mt.ps()', 'mt.locks()'], tickets: ['mt.ps()', 'mt.waits()'], queue: ['mt.locks()', 'mt.waits()'], lockWait: ['mt.locks()'],
-    longOps: ['mt.ps()'], builds: ['mt.ps()'], conns: ['mt.conns()'], txns: ['mt.txns()'],
+    longOps: ['mt.ps()'], builds: ['mt.builds()'], conns: ['mt.conns()'], txns: ['mt.txns()'],
     cacheUsed: ['mt.engine()', 'mt.cache()'], cacheDirty: ['mt.engine()'], disk: ['mt.dbs()', 'mt.colls()'],
     members: ['mt.repl()', 'mt.rsconf()'], lag: ['mt.repl()', 'mt.flow()'], oplog: ['mt.oplog()'],
     startup: ['mt.log({startup: true})'], fcv: ['mt.host()'], ttlMon: ['mt.ttl()'], profiler: ['mt.profile()'],
-    ttlOverdue: ['mt.ttl()'], dupIdx: ['mt.dupIdx()'], unusedIdx: ['mt.unusedIdx()'], frag: ['mt.frag()']
+    ttlOverdue: ['mt.ttl({detail: true})'], dupIdx: ['mt.dupIdx()'], unusedIdx: ['mt.unusedIdx()'], frag: ['mt.frag()']
   };
   // 分组显示：一张表（最左边 domain 列），下面是各领域的状态、下一步的只读诊断命令，以及结论
   function checkGrouped(sel, domOf, doms, notRun, cov, stOf, o, out, isIssue, strip) {
@@ -8448,6 +8454,7 @@
     };
     var miss = PRESSURE_KEYS.filter(function (x) { return !pr[x]; });
     if (miss.length && !why) head.unknown = g.unknown(miss);
+    if (doc && doc.process === 'mongos') head.scope = g.mongosScope;   // mongos 上看的只是它自己，各分片的压力看不到
     if (!force) head.override = g.override;
     headOut(head, Object.assign({}, o, { cols: null, exclude: null, maxCol: 0 }), out);
     out.push('');
