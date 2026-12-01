@@ -3,7 +3,7 @@
 // --auth (Unauthorized). Each case reads metrics.commands right before and right
 // after one runCommand and prints how much <command>.total and .failed went up.
 // This tests MongoDB, not MongoTab: it backs the failed / failed% notes of
-// mt.cmdstats() and docs/cmdstats-failed.md.
+// mt.cmdstats() and docs/en/cmdstats-failed.md.
 var AUTH = typeof cmdfailAuth !== 'undefined' && cmdfailAuth;
 
 function num(x) { return x == null ? 0 : typeof x.toNumber === 'function' ? x.toNumber() : Number(x); }

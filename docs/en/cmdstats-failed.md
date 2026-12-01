@@ -1,8 +1,8 @@
 # What metrics.commands counts as failed
 
-[中文](cmdstats-failed.md)
+[中文](../zh/cmdstats-failed.md)
 
-The `failed` and `failed%` columns of `mt.cmdstats()` come from `db.serverStatus().metrics.commands.<command>.failed`. That is the number of command failures MongoDB records itself. It is not an application error rate, and not the failure rate of all requests. The results below were measured in Docker with [test/cmdfail.sh](../test/cmdfail.sh) and [test/cmdfail.js](../test/cmdfail.js): each case runs one `runCommand` and reads `metrics.commands` right before and right after it, to see how much `total` and `failed` went up. The write and write concern cases run on a one-node replica set. The Unauthorized cases run on a mongod started with `--auth`, logged in as a user with only `read` and `clusterMonitor`.
+The `failed` and `failed%` columns of `mt.cmdstats()` come from `db.serverStatus().metrics.commands.<command>.failed`. That is the number of command failures MongoDB records itself. It is not an application error rate, and not the failure rate of all requests. The results below were measured in Docker with [test/cmdfail.sh](../../test/cmdfail.sh) and [test/cmdfail.js](../../test/cmdfail.js): each case runs one `runCommand` and reads `metrics.commands` right before and right after it, to see how much `total` and `failed` went up. The write and write concern cases run on a one-node replica set. The Unauthorized cases run on a mongod started with `--auth`, logged in as a user with only `read` and `clusterMonitor`.
 
 ```bash
 test/cmdfail.sh mongo:3.6 mongo:4.0 mongo:4.2 mongo:4.4 mongo:5.0 mongo:6.0 mongo:7.0 mongo:8.0
