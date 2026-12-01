@@ -488,7 +488,7 @@ run('mt.dupIdx none', function () { mt.dupIdx('mtest'); }, ['Empty set', '没有
 ixd.dropDatabase();
 // mt.explain：mtest.orders 上有 customer.name_1_createdAt_-1 索引；amount / qty 上没有索引
 run('mt.explain index', function () { mt.explain(c.find({ 'customer.name': 'Alice' }), { table: true, analyze: true }); }, [
-  "-- cursor.explain('executionStats')", 'engine: classic', 'totalKeysExamined: 1', 'nReturned: 1', 'IXSCAN', '| customer.name_1_createdAt_-1 ', 'FETCH'
+  "-- db.getSiblingDB('mtest').runCommand({explain: {find: orders, filter: {customer.name: Alice}", "verbosity: 'executionStats'})", 'engine: classic', 'totalKeysExamined: 1', 'nReturned: 1', 'IXSCAN', '| customer.name_1_createdAt_-1 ', 'FETCH'
 ]);
 run('mt.explain collscan sort', function () { mt.explain(c.find({ amount: { $gt: 1 } }).sort({ qty: -1 }), { table: true, analyze: true }); }, [
   'SORT', 'COLLSCAN', '全表扫描', '内存排序', '注意：', 'docsExaminedPerReturned: '
@@ -501,8 +501,8 @@ run('mt.explain default plan only', function () {
   var outText = lines.join('\n');
   print(outText);
   print(/executionTimeMillis|nReturned:|totalDocsExamined/.test(outText) ? 'has stats' : 'no stats');
-}, ["-- cursor.explain('queryPlanner')", 'IXSCAN', 'no stats']);
-run('mt.explain analyze false', function () { mt.explain(c.find({ 'customer.name': 'Bob' }), { analyze: false }); }, ["-- cursor.explain('queryPlanner')", 'IXSCAN']);
+}, ["runCommand({explain: {find: orders, filter: {customer.name: Bob}", "verbosity: 'queryPlanner'})", 'IXSCAN', 'no stats']);
+run('mt.explain analyze false', function () { mt.explain(c.find({ 'customer.name': 'Bob' }), { analyze: false }); }, ["verbosity: 'queryPlanner'})", 'IXSCAN']);
 run('mt.explain aggregate', function () {
   mt.explain(c.explain('executionStats').aggregate([{ $match: { qty: { $gte: 1 } } }, { $group: { _id: '$qty', n: { $sum: 1 } } }]), { table: true });
 }, ['engine: ', 'COLLSCAN', '全表扫描']);
@@ -557,6 +557,98 @@ run('mt.explainLog insert', function () { mt.explainLog({ insert: 'orders', docu
 run('mt.explain bad input', function () { mt.explain(); mt.explain(1); mt.explainLog({ a: 1 }); mt.explainLog(); }, [
   'mongotab: mt.explain() 只接受游标或 explain 的结果；慢日志里的行号、日志行、命令请用 mt.explainLog(...)', 'mongotab: a 命令不能 explain',
   'mongotab: mt.explainLog() / mt.logQuery() 需要慢日志里的东西']);
+// ─── explain 的只读保证。测试实例不开认证，这个连接有写权限：只读只靠 MongoTab 自己的校验，不靠权限。
+// 带 $out / $merge 的命令（任何位置）、日志里被截断的命令、认不出的游标一律不发给服务端：服务端的 explain 计数不变，
+// 目标集合不出现，已有的不被替换。4.0 上 executionStats 对 $out 真的会写（实测 4.0.28），所以每个版本都要拦住
+var exd = db.getSiblingDB('mtexp'); exd.dropDatabase();
+(function () { var docs = []; for (var i = 0; i < 200; i++) docs.push({ i: i, v: 0, at: new Date(Date.now() - 86400000) }); exd.s.insertMany(docs); })();
+exd.keepx.insertOne({ keep: 1 });
+var exNum = function (v) { return v != null && v.toNumber ? v.toNumber() : Number(v); };
+var exSent = function () { var x = db.serverStatus().metrics.commands.explain; return x ? exNum(x.total) : 0; };
+var exMade = function () { return exd.getCollectionNames().filter(function (n) { return /^(out|merge)/.test(n); }).join(',') || 'none'; };
+run('explain read-only: $out / $merge never sent', function () {
+  var pipes = [
+    [{ $match: {} }, { $out: 'out1' }],
+    [{ $match: {} }, { $merge: { into: 'merge1' } }],
+    [{ $lookup: { from: 's', pipeline: [{ $merge: { into: 'merge2' } }], as: 'x' } }],
+    [{ $facet: { a: [{ $match: {} }, { $out: 'out2' }] } }],
+    [{ $unionWith: { coll: 's', pipeline: [{ $out: 'out3' }] } }],
+    [{ $match: {} }, { $out: 'keepx' }]
+  ];
+  var n0 = exSent(), res = [];
+  pipes.forEach(function (p) {
+    var o = capOut(function () { mt.explainLog({ aggregate: 's', pipeline: p, cursor: {}, $db: 'mtexp' }, { analyze: true, ignorePressure: true }); });
+    res.push(/不做 explain，不发给服务端/.test(o) ? 'refused' : o);
+  });
+  // 4.0 的文本慢日志行：实测 explainLog 会让它写出整个结果的那一种
+  var o2 = capOut(function () {
+    mt.explainLog('2026-12-01T01:00:00.000+0000 I COMMAND  [conn9] command mtexp.s appName: "x" command: aggregate { aggregate: "s", pipeline: [ { $match: {} }, { $out: "out4" } ], cursor: {}, $db: "mtexp" } planSummary: COLLSCAN 5ms', { analyze: true });
+  });
+  res.push(/命令里有 \$out/.test(o2) ? 'refused' : o2);
+  print(res.join(','));
+  var kept = exd.keepx.find().toArray();
+  print('explain sent: ' + (exSent() - n0) + ', created: ' + exMade() + ', keepx kept: ' + (kept.length === 1 && kept[0].keep === 1));
+}, ['refused,refused,refused,refused,refused,refused,refused', 'explain sent: 0, created: none, keepx kept: true']);
+// mongosh 的聚合游标有 explain()；shell 在 aggregate() 时已经执行过（写出 outc，是用户自己的操作），mt.explain 不能再写一次
+run('explain read-only: aggregate cursor with $out', function () {
+  var cur = exd.s.aggregate([{ $match: { i: 0 } }, { $out: 'outc' }]);
+  exd.outc.drop();
+  if (typeof cur.explain !== 'function') { print('refused'); print('created: none'); return; }   // 老 shell 的聚合游标没有 explain
+  var n0 = exSent(), o = capOut(function () { mt.explain(cur, { analyze: true }); });
+  print(/命令里有 \$out/.test(o) ? 'refused' : o);
+  print('created: ' + exMade() + (exSent() - n0 ? ', explain sent' : ''));
+}, ['refused', 'created: none']);
+run('explain read-only: truncated log commands', function () {
+  var n0 = exSent(), r = [];
+  r.push(capOut(function () {   // 4.4 起 JSON 日志：attr.truncated
+    mt.explainLog('{"t":{"$date":"2026-01-01T00:00:00.000+00:00"},"msg":"Slow query","attr":{"type":"command","ns":"mtexp.s","command":{"find":"s","filter":{"i":{"$in":[1,2]}},"$db":"mtexp"},' +
+      '"truncated":{"command":{"filter":{"i":{"$in":{"2":{"type":"int","size":4}}}}}},"size":{"command":40000},"durationMillis":5}}');
+  }));
+  r.push(capOut(function () {   // 4.4 之前的文本日志：超过 maxLogSizeKB 只打头尾
+    mt.explainLog('2026-12-01T01:15:32.948+0000 I COMMAND  [conn2] warning: log line attempted (184kB) over max size (10kB), printing beginning and end ... command mtexp.s appName: "x" command: find { find: "s", filter: { i: { $in: [ 1, 2 ] } } }');
+  }));
+  r.push(capOut(function () { mt.explainLog({ op: 'query', ns: 'mtexp.s', command: { $truncated: '{ find: "s", filter: { i: { $in: [ 1, 2, ...', comment: 'x' } }); }));   // profile
+  print(r.map(function (x) { return /被截断了/.test(x) ? 'refused' : x; }).join(','));
+  print('explain sent: ' + (exSent() - n0));
+}, ['refused,refused,refused', 'explain sent: 0']);
+run('explain read-only: unknown cursor', function () {
+  mt.explain({ explain: function () { throw new Error('cursor.explain() must not be called'); } });
+}, ['mongotab: 认不出这个游标的命令']);
+// update、delete、findAndModify 在 analyze 时由服务端执行 explain：数据不能变（每个版本都核对）
+run('explain read-only: writes under analyze', function () {
+  var n = exd.s.count(), v0 = exd.s.find({ v: 0 }).count();
+  [{ update: 's', updates: [{ q: {}, u: { $set: { v: 1 } }, multi: true }] },
+    { delete: 's', deletes: [{ q: {}, limit: 0 }] },
+    { findAndModify: 's', query: { i: 1 }, update: { $set: { v: 2 } } },
+    { findAndModify: 's', query: { i: 2 }, remove: true }].forEach(function (c0) {
+    capOut(function () { mt.explainLog(Object.assign({}, c0, { $db: 'mtexp' }), { analyze: true }); });
+  });
+  print('unchanged: ' + (exd.s.count() === n && exd.s.find({ v: 0 }).count() === v0));
+}, ['unchanged: true']);
+// 服务端实际收到的 maxTimeMS（profiler 里记下的 explain 命令）：这次的选项 > mt.config()；mt.ttl({detail}) 内部的 explain 也一样
+run('explain maxTimeMS sent', function () {
+  exd.s.createIndex({ at: 1 }, { expireAfterSeconds: 31536000 });
+  exd.setProfilingLevel(2);
+  try {
+    capOut(function () { mt.explainLog({ find: 's', filter: { i: 1 }, $db: 'mtexp' }, { maxTimeMS: 1234 }); });
+    capOut(function () { mt.explain(exd.s.find({ i: 2 }), { maxTimeMS: 2345 }); });
+    mt.config({ maxTimeMS: 3456 });
+    try { capOut(function () { mt.explainLog({ find: 's', filter: { i: 3 }, $db: 'mtexp' }); }); } finally { mt.config({ maxTimeMS: 10000 }); }
+    capOut(function () { mt.ttl('mtexp', { detail: true, maxTimeMS: 4567 }); });
+  } finally { exd.setProfilingLevel(0); }
+  var got = exd.system.profile.find({ 'command.explain': { $exists: true } }).toArray().map(function (p) { return exNum(p.command.maxTimeMS); });
+  print('maxTimeMS sent: ' + got.join(','));
+}, ['maxTimeMS sent: 1234,2345,3456,4567']);
+// 被 maxTimeMS 截停：3.6 / 4.0 / 8.0 返回 ok: 1 + executionSuccess: false，要标 PARTIAL、不给 docsExaminedPerReturned；4.2 / 4.4 报超时
+run('explain maxTimeMS stops the run', function () {
+  var t0 = Date.now(), slow = { $where: 'sleep(20) || true' };
+  var a = capOut(function () { mt.explainLog({ find: 's', filter: slow, $db: 'mtexp' }, { analyze: true, maxTimeMS: 50, showCmd: false }); });
+  var b = capOut(function () { mt.explain(exd.s.find(slow), { analyze: true, maxTimeMS: 50, showCmd: false }); });
+  var ms = Date.now() - t0;
+  var ok = function (x) { return (/execution: PARTIAL/.test(x) && /PARTIAL：执行在中途停下了/.test(x) && !/docsExaminedPerReturned/.test(x)) || /没在 50 ms 内返回/.test(x) ? 'stopped' : x; };
+  print(ok(a) + ',' + ok(b) + (ms < 3000 ? ', fast' : ', took ' + ms + ' ms'));
+}, ['stopped,stopped, fast']);
+exd.dropDatabase();
 // mt.logQuery：把慢日志转成 mongosh 语句（不执行），类型照原样
 run('mt.logQuery text line', function () {
   mt.logQuery('2026-11-21T15:46:55.624+0000 I COMMAND  [conn2166] command mtest.orders appName: "order-service" command: find { find: "orders", ' +
@@ -1921,7 +2013,7 @@ run('pressure guard falls back', function () {
   out = capOut(function () { mt.latency(pgo({ interval: 0 })); });
   print(/requested: L3 serverStatus 两次/.test(out) && /executed: \{quick: true\} L1 只看整台/.test(out) && /-- db\.serverStatus\(\)\.opLatencies，/.test(out) && !/\| mtest\.orders /.test(out) ? 'latency: quick' : out);
   out = capOut(function () { mt.explain(c.find({ 'customer.name': 'Alice' }), pgo({ analyze: true })); });
-  print(/requested: \{analyze: true\} L4 真的执行一遍查询/.test(out) && /executed: L2 只取计划/.test(out) && /cursor\.explain\('queryPlanner'\)/.test(out) && !/nReturned/.test(out) ? 'explain: plan only' : out);
+  print(/requested: \{analyze: true\} L4 真的执行一遍查询/.test(out) && /executed: L2 只取计划/.test(out) && /runCommand\(\{explain: \{find: orders, .*verbosity: 'queryPlanner'\}\)/.test(out) && !/nReturned/.test(out) ? 'explain: plan only' : out);
   out = capOut(function () { mt.explainLog({ find: 'orders', filter: { 'customer.name': 'Alice' }, $db: 'mtest' }, pgo({ analyze: true })); });
   print(/executed: L2 只取计划/.test(out) && /verbosity: 'queryPlanner'/.test(out) ? 'explainLog: plan only' : out);
   // 不是 L3 / L4 的路径不看压力

@@ -90,6 +90,10 @@ var calls = [
   ['mt.explainLog(delete)', function () { mt.explainLog({ delete: 'c', deletes: [{ q: { a: 2 }, limit: 1 }], $db: 'mtaudit' }); }],
   ['mt.explain(cursor)', function () { mt.explain(ad.c.find({ a: 1 })); }],
   ['mt.explain(cursor, analyze)', function () { mt.explain(ad.c.find({ a: 1 }), { analyze: true }); }],
+  // 带 $out / $merge 的要在客户端就拒绝：audit-check.js 发现服务端收到这种 explain 就算失败
+  ['mt.explainLog($out, analyze)', function () { mt.explainLog({ aggregate: 'c', pipeline: [{ $match: {} }, { $out: 'auditx' }], cursor: {}, $db: 'mtaudit' }, { analyze: true, ignorePressure: true }); }],
+  ['mt.explainLog(nested $merge)', function () { mt.explainLog({ aggregate: 'c', pipeline: [{ $lookup: { from: 'c', pipeline: [{ $merge: { into: 'auditx' } }], as: 'x' } }], cursor: {}, $db: 'mtaudit' }, { analyze: true }); }],
+  ['mt.explainLog(findAndModify, analyze)', function () { mt.explainLog({ findAndModify: 'c', query: { a: 1 }, update: { $set: { z: 1 } }, $db: 'mtaudit' }, { analyze: true }); }],
   ['mt.dbs()', function () { mt.dbs(); }],
   ["mt.colls('mtaudit')", function () { mt.colls('mtaudit'); }],
   ["mt.frag('mtaudit')", function () { mt.frag('mtaudit'); }],
