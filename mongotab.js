@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: MIT
+// MongoTab https://github.com/yinx0004/mongosh-table
+// Copyright (c) 2026 Sherry Yin. Released under the MIT License: https://github.com/yinx0004/mongosh-table/blob/main/LICENSE
+//
 // MongoTab (mongotab.js) — 在 mongosh 里把结果排成 MySQL 风格的表格 / \G 竖排
 // 也能在老的 mongo shell（MongoDB 5.0 及更早版本自带的 mongo 命令）里用。
 //
@@ -18,7 +22,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.6.0';
+  var VERSION = '1.0.0';
   var MARK = '__mongotab__';
 
   // mongosh 跑在 Node 上，有 globalThis / process / Intl；老的 mongo shell 都没有：
