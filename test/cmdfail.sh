@@ -4,7 +4,7 @@
 # so on. First against a one-node replica set, then against a mongod started
 # with --auth, logged in as a user with only read (and clusterMonitor for
 # serverStatus). Not part of test/run.sh or CI: it checks MongoDB itself, and the
-# results are kept in docs/cmdstats-failed.md.
+# results are kept in docs/en/cmdstats-failed.md.
 #
 #   test/cmdfail.sh <mongodb image>...
 #   test/cmdfail.sh mongo:3.6 mongo:4.0 mongo:4.4 mongo:8.0

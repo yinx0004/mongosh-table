@@ -1,8 +1,8 @@
 # Slow queries and plans
 
-[中文](queries.md) | **English** · [← README](../README.en.md)
+[中文](../zh/queries.md) | **English** · [← README](../../README.en.md)
 
-Example output comes from a 3-node replica set (`db1` / `db2` / `db3`) with 20,000 orders in `shop.orders`; the output is real. For every option and output column of a command, run `mt.help('name')` in the shell; what all commands share, cost levels and the pressure guard are in [For DBAs](commands.en.md).
+Example output comes from a 3-node replica set (`db1` / `db2` / `db3`) with 20,000 orders in `shop.orders`; the output is real. For every option and output column of a command, run `mt.help('name')` in the shell; what all commands share, cost levels and the pressure guard are in [For DBAs](commands.md).
 
 ## mt.slow(): slow queries
 
@@ -458,7 +458,7 @@ Here a client is placing orders: inserts, lookups by customer, status updates, a
 - Not the same as the `ops/s` in `mt.status()` (`opcounters`): `opcounters.command` is not the sum of these commands, and `query`, `insert`, `getmore` and so on are counted apart, so the two will not add up; no need to reconcile them.
 - A category only says what a command does, not which application sent it, nor exactly whether it reads or writes (an `aggregate` with `$out` writes, for instance). `hello` / `isMaster` are the heartbeats of drivers and replica set members (and the handshake on a new connection), so they are `HEARTBEAT`.
 - Commands it does not know go to `OTHER` and are never dropped: commands added in later versions, and `<UNKNOWN>` (command names that do not exist; a count only, no `failed`).
-- **`failed` is not an application error count**: it is the number of command failures MongoDB records itself, not every reply with `ok: 0`. Results measured on 3.6 to 8.0 are in [docs/cmdstats-failed.en.md](cmdstats-failed.en.md):
+- **`failed` is not an application error count**: it is the number of command failures MongoDB records itself, not every reply with `ok: 0`. Results measured on 3.6 to 8.0 are in [docs/cmdstats-failed.en.md](cmdstats-failed.md):
   - Errors inside writes (duplicate keys, bulk writes where some documents fail, `ordered` or unordered) and `writeConcernError` come back with `ok: 1` and are not counted.
   - A command refused for lack of privilege adds to neither `total` nor `failed`, so it does not show here at all.
   - From 4.4 an `aggregate` with an unknown stage, and on 8.0 a `find` with a wrongly typed argument, add to neither either; on 3.6 a failed `findAndModify`, `aggregate` or `createIndexes` adds to `total` only.

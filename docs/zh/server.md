@@ -1,6 +1,6 @@
 # 实例、连接和用户
 
-**中文** | [English](server.en.md) · [← README](../README.md)
+**中文** | [English](../en/server.md) · [← README](../../README.md)
 
 示例输出来自一个 3 节点副本集（`db1` / `db2` / `db3`），`shop.orders` 里有 2 万条订单，都是真实跑出来的。每个命令的全部选项和输出列，在 shell 里用 `mt.help('名字')` 看；所有命令共同的约定、开销等级和压力保护见 [DBA 常用命令](commands.md)。
 

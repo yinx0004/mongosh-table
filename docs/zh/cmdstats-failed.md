@@ -1,8 +1,8 @@
 # metrics.commands 的 failed 算什么
 
-[English](cmdstats-failed.en.md)
+[English](../en/cmdstats-failed.md)
 
-`mt.cmdstats()` 的 `failed`、`failed%` 来自 `db.serverStatus().metrics.commands.<命令>.failed`。这是 MongoDB 自己记下的“命令失败”次数，不是业务失败率，也不是全部请求的失败率。下面是在 Docker 里实测的结果，脚本是 [test/cmdfail.sh](../test/cmdfail.sh) 和 [test/cmdfail.js](../test/cmdfail.js)：每个场景执行一次 `runCommand`，前后各读一次 `metrics.commands`，看 `total`、`failed` 加了多少。写入和 write concern 的场景在单节点副本集上，没权限的场景在开了 `--auth` 的 mongod 上，用只有 `read` 和 `clusterMonitor` 的用户登录。
+`mt.cmdstats()` 的 `failed`、`failed%` 来自 `db.serverStatus().metrics.commands.<命令>.failed`。这是 MongoDB 自己记下的“命令失败”次数，不是业务失败率，也不是全部请求的失败率。下面是在 Docker 里实测的结果，脚本是 [test/cmdfail.sh](../../test/cmdfail.sh) 和 [test/cmdfail.js](../../test/cmdfail.js)：每个场景执行一次 `runCommand`，前后各读一次 `metrics.commands`，看 `total`、`failed` 加了多少。写入和 write concern 的场景在单节点副本集上，没权限的场景在开了 `--auth` 的 mongod 上，用只有 `read` 和 `clusterMonitor` 的用户登录。
 
 ```bash
 test/cmdfail.sh mongo:3.6 mongo:4.0 mongo:4.2 mongo:4.4 mongo:5.0 mongo:6.0 mongo:7.0 mongo:8.0

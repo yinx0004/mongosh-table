@@ -1,6 +1,6 @@
 # Installation and loading
 
-[中文](install.md) | **English** · [← README](../README.en.md)
+[中文](../zh/install.md) | **English** · [← README](../../README.en.md)
 
 ## Download
 

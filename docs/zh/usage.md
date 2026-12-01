@@ -1,6 +1,6 @@
 # 用法
 
-**中文** | [English](usage.en.md) · [← README](../README.md)
+**中文** | [English](../en/usage.md) · [← README](../../README.md)
 
 先看速查，细节见后面各节。
 
@@ -218,7 +218,7 @@ SO20240101002,Bob,2.5,(无字段)
 | `enumLimit` | `10000` | `mt.conns()` 当前连接数到了这么多就不枚举连接，`{all: true}` 照样枚举；必须是正整数 |
 | `checkThresholds` | `null` | `mt.check()` 的阈值，如 `{lag: [30, 300]}`，按键合并，见 [mt.check()](activity.md#mtcheck一键体检) |
 
-DBA 命令另有自己的选项（`secs`、`ns`、`sort`、`interval`...），见各命令的说明（[README 的命令一览](../README.md#命令一览)）。
+DBA 命令另有自己的选项（`secs`、`ns`、`sort`、`interval`...），见各命令的说明（[README 的命令一览](../../README.md#命令一览)）。
 
 ## 会话默认值：mt.config()
 

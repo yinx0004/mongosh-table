@@ -1,6 +1,6 @@
 # 安装和加载
 
-**中文** | [English](install.en.md) · [← README](../README.md)
+**中文** | [English](../en/install.md) · [← README](../../README.md)
 
 ## 下载
 

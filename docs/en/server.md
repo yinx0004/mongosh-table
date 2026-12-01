@@ -1,8 +1,8 @@
 # Instance, connections and users
 
-[中文](server.md) | **English** · [← README](../README.en.md)
+[中文](../zh/server.md) | **English** · [← README](../../README.en.md)
 
-Example output comes from a 3-node replica set (`db1` / `db2` / `db3`) with 20,000 orders in `shop.orders`; the output is real. For every option and output column of a command, run `mt.help('name')` in the shell; what all commands share, cost levels and the pressure guard are in [For DBAs](commands.en.md).
+Example output comes from a 3-node replica set (`db1` / `db2` / `db3`) with 20,000 orders in `shop.orders`; the output is real. For every option and output column of a command, run `mt.help('name')` in the shell; what all commands share, cost levels and the pressure guard are in [For DBAs](commands.md).
 
 ## mt.status(): key metrics
 

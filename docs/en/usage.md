@@ -1,6 +1,6 @@
 # Usage
 
-[中文](usage.md) | **English** · [← README](../README.en.md)
+[中文](../zh/usage.md) | **English** · [← README](../../README.en.md)
 
 Quick reference first; the sections below have the details.
 
@@ -13,7 +13,7 @@ t(db.orders.find(), {limit: 200})                // 50 rows by default
 t(db.orders.find(), {tz: '+08:00'})              // show times in UTC+8 for this call
 mt.csv(db.orders.find(), 'orderNo,amount')      // print CSV to paste into Excel
 mt.config({tz: 'Asia/Shanghai', maxCol: 60})    // change defaults for this session
-mt.ps() / mt.slow() / mt.colls() ...            // DBA commands, see commands.en.md
+mt.ps() / mt.slow() / mt.colls() ...            // DBA commands, see commands.md
 mt.help()                                       // help: usage, options (with current values), session settings; t() / g() with no arguments too
 mt.cmds()                                       // every DBA command, by category
 mt.check()                                      // health check: common problems in one table
@@ -212,13 +212,13 @@ Every option can be passed to a single call (`t(x, {maxCol: 80})`) or set as the
 | `missingText` | follows `lang` | What a missing field shows as: `(missing)` / `(无字段)` by default |
 | `lang` | auto | `'en'` / `'zh'`: language of messages and help |
 | `showCmd` | `true` | DBA commands print the native command first |
-| `maxTimeMS` | `10000` | time limit in ms for each command that needs a read ticket (listing databases, collections and indexes, oplog reads, per-collection stats, sampling...) and for `$currentOp`; `0` = none; see "Production safeguards" in [For DBAs](commands.en.md) |
+| `maxTimeMS` | `10000` | time limit in ms for each command that needs a read ticket (listing databases, collections and indexes, oplog reads, per-collection stats, sampling...) and for `$currentOp`; `0` = none; see "Production safeguards" in [For DBAs](commands.md) |
 | `maxColls` | `1000` | how many collections the per-collection commands (`mt.cache()`, `mt.unusedIdx()`...) look at; `0` = all |
 | `budgetMs` | `30000` | how long the per-collection commands may take, in ms; `0` = no limit; also covers reading `$currentOp` results in `mt.conns()` (a soft budget, checked between batches) |
 | `enumLimit` | `10000` | at this many current connections `mt.conns()` does not enumerate them; `{all: true}` does anyway; a positive integer |
-| `checkThresholds` | `null` | `mt.check()` thresholds, e.g. `{lag: [30, 300]}`, merged by key; see [mt.check()](activity.en.md#mtcheck-health-check) |
+| `checkThresholds` | `null` | `mt.check()` thresholds, e.g. `{lag: [30, 300]}`, merged by key; see [mt.check()](activity.md#mtcheck-health-check) |
 
-DBA commands have their own options too (`secs`, `ns`, `sort`, `interval`...); see each command ([the command list in the README](../README.en.md#commands)).
+DBA commands have their own options too (`secs`, `ns`, `sort`, `interval`...); see each command ([the command list in the README](../../README.en.md#commands)).
 
 ## Session defaults: mt.config()
 

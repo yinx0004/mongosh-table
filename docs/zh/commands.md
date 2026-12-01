@@ -1,6 +1,6 @@
 # DBA 常用命令
 
-**中文** | [English](commands.en.md) · [← README](../README.md)
+**中文** | [English](../en/commands.md) · [← README](../../README.md)
 
 `mt` 下面带了一组只读的快捷命令，对应 MySQL 的 `SHOW ...`。`mt.cmds()` 按类别列出全部（运行状态、慢查询和执行计划、存储和索引、复制），每条都有对应的 MySQL 命令和说明；`mt.help('ps')`（也可以写 `mt.cmds('ps')`、`mt.help('mt.ps()')`）看某个命令的详细用法、选项、输出的每一列和注意事项：
 
