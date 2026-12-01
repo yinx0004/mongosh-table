@@ -1358,7 +1358,7 @@ A query using the right index: every step scans and returns 5.
 
 ```
 > mt.explain(db.orders.find({status: 'PAID'}).sort({createdAt: -1}).limit(5), {analyze: true})
--- cursor.explain('executionStats')
+-- db.getSiblingDB('shop').runCommand({explain: {find: orders, filter: {status: PAID}, sort: {createdAt: -1}, limit: 5}, verbosity: 'executionStats'})
                      ns: shop.orders
                  engine: classic
     executionTimeMillis: 0
@@ -1381,7 +1381,7 @@ No suitable index: it scans all 20,000 documents to return 1,000, then sorts the
 
 ```
 > mt.explain(db.orders.find({'customer.name': 'Bob', amount: {$gt: 400}}).sort({amount: -1}), {analyze: true})
--- cursor.explain('executionStats')
+-- db.getSiblingDB('shop').runCommand({explain: {find: orders, filter: {customer.name: Bob, amount: {$gt: 400}}, sort: {amount: -1}}, verbosity: 'executionStats'})
                      ns: shop.orders
                  engine: classic
     executionTimeMillis: 6
@@ -1425,7 +1425,10 @@ docsExaminedPerReturned: 1
 ```
 
 - By default only the plan is shown: the table has no rows-scanned, rows-returned or time columns, and there is no `docsExaminedPerReturned`; full scans, in-memory sorts and filters after fetch are visible from the plan alone.
-- `{analyze: true}` really runs the query once to collect statistics; mind the time on big queries. Writes (update / delete) are only measured, never applied. It uses the cursor you give it, with that cursor's own limits: in mongosh `cursor.maxTimeMS()` does not apply to explain; for a time limit use `mt.explainLog()`, which carries `maxTimeMS`.
+- `{analyze: true}` really runs the query once to collect statistics; mind the time on big queries. Writes (update / delete) are only measured, never applied.
+- The command is taken out of the cursor and explain is sent with `maxTimeMS` (this call's option over `mt.config()`, 10 seconds by default). A cursor whose command cannot be read is not explained (no fallback to `cursor.explain()`, which cannot carry `maxTimeMS`); pass the command to `mt.explainLog()` instead.
+- The read-only check runs on the client, and `ignorePressure` does not skip it: commands with `$out` / `$merge` anywhere (including sub-pipelines in `$lookup`, `$facet` and `$unionWith`) are not explained and nothing is sent. On 4.0 `executionStats` really runs the `$out` and writes the result (measured on 4.0.28; 4.2 rejects it, 3.6 and 4.4 to 8.0 do not write), so every version is checked.
+- When `maxTimeMS` stops it: 4.2 / 4.4 report a timeout; 3.6 / 4.0 / 8.0 still answer, so the header says `execution: PARTIAL` with the reason on a line below, the numbers cover only the part before it stopped, and `docsExaminedPerReturned` is left out.
 - If you pass in an explain result (as in the third form above), it shows whatever is in it and `analyze` has no effect.
 - With the `sbe` engine only rows returned and time are available per step; scan counts are only in the totals on top.
 - Plans from a sharded cluster (mongos) are shown per shard, but this is not tested yet.
@@ -1568,7 +1571,8 @@ How it works:
 - Fields added by mongos and drivers are dropped (`shardVersion`, `databaseVersion`, `lsid`, `$clusterTime`, `readConcern`, `$sortKey` in the projection...), then it runs `db.runCommand({explain: command, verbosity: 'queryPlanner'})` (`'executionStats'` with `{analyze: true}`).
 - A line before the plan lists the fields that were removed (`removed for explain: lsid, readConcern...`): they do not change which index is chosen, but read concern and transactions can change which data is seen, so keep them in mind when comparing then and now.
 - The database is the command's `$db` or the database part of `ns`; failing that the `{db: 'shop'}` option, and failing that the current database.
-- explain carries `maxTimeMS` (from `mt.config()`, 10 seconds by default): by default only the plan is fetched; `{analyze: true}` really runs it and stops with a timeout past the limit. It only measures and never writes: explaining update / delete / findAndModify, or an aggregation with `$out` / `$merge`, leaves the data unchanged (tested on 3.6 to 8.0).
+- explain carries `maxTimeMS` (this call's option over `mt.config()`, 10 seconds by default): by default only the plan is fetched; `{analyze: true}` really runs it, and a stopped run is shown as in `mt.explain()`. Explaining update / delete / findAndModify leaves the data unchanged (tested on 3.6 to 8.0 with a connection that can write).
+- Not explained, and nothing sent: commands with `$out` / `$merge` (as in `mt.explain()`), and commands truncated in the log (4.4+ JSON logs carry `truncated`, older text logs over 10 KB keep only the start and end, the profiler writes `$truncated`): what was parsed is no longer the original command.
 - `find`, `aggregate`, `count`, `distinct`, `update`, `delete` and `findAndModify` are supported. Single update / remove statements from the profiler or the log are wrapped into `update` / `delete` commands; a getMore uses its original command (`originatingCommand`). Explaining a write does not modify any data.
 - `{"$date": ...}`, `{"$oid": ...}`, `{"$numberLong": ...}` and friends in JSON logs are turned back into real types; otherwise the filter would not match.
 - The whole line is parsed first: the command is explained, and what follows it (`planSummary`, `keysExamined`, `docsExamined`, `nreturned`, `hasSortStage`, `numYields`, `reslen`, the duration...) becomes "What the slow log recorded" above; 4.4+ JSON lines use `attr`, and profile documents their own fields.

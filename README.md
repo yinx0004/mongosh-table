@@ -1362,7 +1362,7 @@ mt.explain(db.orders.aggregate([...]))                               // mongosh 
 
 ```
 > mt.explain(db.orders.find({status: 'PAID'}).sort({createdAt: -1}).limit(5), {analyze: true})
--- cursor.explain('executionStats')
+-- db.getSiblingDB('shop').runCommand({explain: {find: orders, filter: {status: PAID}, sort: {createdAt: -1}, limit: 5}, verbosity: 'executionStats'})
                      ns: shop.orders
                  engine: classic
     executionTimeMillis: 0
@@ -1385,7 +1385,7 @@ docsExaminedPerReturned: 1
 
 ```
 > mt.explain(db.orders.find({'customer.name': 'Bob', amount: {$gt: 400}}).sort({amount: -1}), {analyze: true})
--- cursor.explain('executionStats')
+-- db.getSiblingDB('shop').runCommand({explain: {find: orders, filter: {customer.name: Bob, amount: {$gt: 400}}, sort: {amount: -1}}, verbosity: 'executionStats'})
                      ns: shop.orders
                  engine: classic
     executionTimeMillis: 5
@@ -1429,7 +1429,10 @@ docsExaminedPerReturned: 1
 ```
 
 - 默认只看计划：表格里只有计划，没有扫描数、返回数、耗时这几列，也看不出 `docsExaminedPerReturned`；但全表扫描、内存排序、取出后再过滤这些在计划里就能看出来。
-- `{analyze: true}` 会真的执行一遍查询来统计，大查询要注意耗时；写操作（update / delete）只统计，不会真的改数据。用的是你给的游标，执行多久按游标自己的设置：mongosh 里 `cursor.maxTimeMS()` 管不到 explain，要限时用 `mt.explainLog()`（它带 `maxTimeMS`）。
+- `{analyze: true}` 会真的执行一遍查询来统计，大查询要注意耗时；写操作（update / delete）只统计，不会真的改数据。
+- 从游标里取出命令，自己发 explain，带 `maxTimeMS`（这次的选项 > `mt.config()`，默认 10 秒）。认不出命令的游标不做 explain（不退回 `cursor.explain()`，那样带不上 `maxTimeMS`），改用 `mt.explainLog()` 传命令。
+- 只读校验在客户端做，`ignorePressure` 也不绕过：带 `$out` / `$merge` 的命令（任何位置，包括 `$lookup`、`$facet`、`$unionWith` 里的子管道）不做 explain、不发给服务端。4.0 上 `executionStats` 会真的把 `$out` 执行一遍、写出结果（实测 4.0.28；4.2 拒绝，3.6、4.4～8.0 不写），所以每个版本都拦。
+- 被 `maxTimeMS` 截停时：4.2 / 4.4 报超时；3.6 / 4.0 / 8.0 照样返回结果，表头写 `execution: PARTIAL`，下面一行说明原因，统计只是停下之前的部分，不给 `docsExaminedPerReturned`。
 - 传进来的如果已经是 explain 的结果（如上面第三种写法），里面有什么就显示什么，`analyze` 不起作用。
 - `sbe` 引擎的计划只拿得到每一步的返回行数和耗时，扫描行数只有上面的合计。
 - 分片集群（mongos）的计划会按分片分开显示，但还没测过。
@@ -1572,7 +1575,8 @@ mt.explainLog({find: 'orders', filter: {userId: 24530, status: {$in: ['paid', 's
 - 去掉 mongos、驱动加的字段（`shardVersion`、`databaseVersion`、`lsid`、`$clusterTime`、`readConcern`、投影里的 `$sortKey`...），再用 `db.runCommand({explain: 命令, verbosity: 'queryPlanner'})` 执行（`{analyze: true}` 时是 `'executionStats'`）。
 - 去掉了哪些字段，在计划前面列一行（`explain 时去掉了 lsid、readConcern...`）：它们不影响选哪个索引，但读关注、事务里看到的数据可能不一样，比较前后差别时要考虑进去。
 - 在哪个库上执行：命令里的 `$db`，或者 `ns` 的库名；都没有就用 `{db: 'shop'}` 选项，再没有就是当前库。
-- explain 带 `maxTimeMS`（`mt.config()` 的，默认 10 秒）：默认只取计划；`{analyze: true}` 真的执行一遍，超过时间就停下报超时。只统计、不写入：update / delete / findAndModify 和带 `$out` / `$merge` 的聚合做 explain 都不改数据（实测 3.6～8.0）。
+- explain 带 `maxTimeMS`（这次的选项 > `mt.config()`，默认 10 秒）：默认只取计划；`{analyze: true}` 真的执行一遍，截停时的显示同 `mt.explain()`。update / delete / findAndModify 做 explain 不改数据（实测 3.6～8.0，测试里用有写权限的连接核对）。
+- 不做 explain、不发给服务端的：带 `$out` / `$merge` 的命令（同 `mt.explain()`），以及日志里被截断的命令（4.4 起 JSON 日志里有 `truncated`，之前的文本日志超过 10 KB 只打头尾，profile 里是 `$truncated`）：解析出来的已经不是原来的命令。
 - 支持 `find`、`aggregate`、`count`、`distinct`、`update`、`delete`、`findAndModify`。profile 和日志里单条的 update / remove 会自动包成 `update` / `delete` 命令；getMore 用它的原始命令（`originatingCommand`）。explain 写操作不会真的修改数据。
 - JSON 日志里的 `{"$date": ...}`、`{"$oid": ...}`、`{"$numberLong": ...}` 会换回真正的类型，否则条件就对不上了。
 - 先把整行解析完：命令用来做 explain，命令后面的 `planSummary`、`keysExamined`、`docsExamined`、`nreturned`、`hasSortStage`、`numYields`、`reslen`、耗时等就是上面「慢日志里记录的执行情况」；4.4 起的 JSON 行从 `attr` 里取，profile 文档从对应字段取。
