@@ -1672,11 +1672,15 @@ run('mt.rsconf sim en', function () {
 // mt.rsconf 故障模拟：_members 给配置，_status 给 rs.status()（不给时当作都正常），_settings 给 settings，_rwc 给默认读写关注。
 // 每一格的期望值按设计文档的规则手算
 function rsSim(o) { return capOut(function () { mt.rsconf(Object.assign({ showCmd: false }, o)); }); }
+// 真实的 rs.status() 里总有自己那一项（self: true，带 configVersion，3.6～8.0 实测）：这里当作连在第一个 PRIMARY 上，没有 PRIMARY 时连在第一个成员上
 function rsSt(ms, st, extra) {
-  return Object.assign({ ok: 1, members: ms.map(function (x, k) {
+  var r = Object.assign({ ok: 1, members: ms.map(function (x, k) {
     var s = st[k] || (x.arbiterOnly ? 'ARBITER' : k === 0 ? 'PRIMARY' : 'SECONDARY');
     return { _id: x._id, name: x.host, health: s === 'DOWN' ? 0 : 1, stateStr: s === 'DOWN' ? '(not reachable/healthy)' : s, configVersion: 1 };
   }) }, extra || {});
+  var me = r.members.filter(function (x) { return x.stateStr === 'PRIMARY'; })[0] || r.members[0];
+  if (me) me.self = true;
+  return r;
 }
 // 表格的列宽随内容变：比较时把连续空格当成一个
 function rsHas(out, list) {
@@ -1702,6 +1706,20 @@ run('mt.rsconf sim PSA secondary down', function () {
   print(rsHas(rsSim({ _members: rsPSA, _status: rsSt(rsPSA, [null, 'DOWN']) }), ['electable: 配置：2（d0:27017、d1:27017）；现在：1（d0:27017）',
     '现在：选举还能挂 0 个（按票数 0、按候选人 0），majority 写入 UNAVAILABLE（确认 1 / 2），数据副本还能挂 0 个']));
 }, ['ok']);
+// rs.conf() 和 rs.status() 不是同一版配置（两次读取之间 reconfig 了），或者确认不了：现在的选举、majority 写入和场景模拟都写 UNKNOWN，不按计数对照
+run('mt.rsconf config version mismatch', function () {
+  var st = rsSt(rsPSA, []); st.members[0].configVersion = 2;
+  var out = rsSim({ _members: rsPSA, _status: st, failures: 1 });
+  var rows = out.split('\n').filter(function (l) { return /^\| (现在|.* 不可用) /.test(l); });
+  print(rsHas(out, ['注意：rs.status() 里这个成员的配置版本是 2，rs.conf() 的是 1：两次读取之间配置变了', 'tolerance: 配置：选举还能挂 1 个']) &&
+    /现在：选举 UNKNOWN，majority 写入 UNKNOWN/.test(out) && rows.length === 4 && rows.every(function (l) { return /UNKNOWN/.test(l); }) ? 'unknown' : out);
+  st = rsSt(rsPSA, []); delete st.members[0].configVersion;
+  out = rsSim({ _members: rsPSA, _status: st });
+  print(/rs\.status\(\) 里这个成员的配置版本是 \?，rs\.conf\(\) 的是 1/.test(out) ? 'unconfirmed' : out);
+  st = rsSt(rsPSA, []); st.members.forEach(function (x) { delete x.self; });
+  out = rsSim({ _members: rsPSA, _status: st });
+  print(/配置版本是 \?/.test(out) ? 'no self' : out);
+}, ['unknown', 'unconfirmed', 'no self']);
 run('mt.rsconf sim one electable of 7', function () {
   var ms = [rsD(0)]; for (var i = 1; i < 7; i++) ms.push(rsD(i, { priority: 0 }));
   print(rsHas(rsSim({ _members: ms }), ['tolerance: 配置：选举还能挂 0 个（按票数 3、按候选人 0），majority 写入还能挂 0 个，数据副本还能挂 6 个']));
@@ -1970,6 +1988,12 @@ if (vmaj >= 4) {
     xd.dropDatabase();
   }, [ckProf44 ? 'read as usual' : 'not read']);
 }
+// 4.4 之前：$currentOp 只取到一部分时（getMore 失败、预算用完）也不查 profile，没看到的部分里可能就有占着写锁的操作；4.4 起照常查
+run('profile: partial currentOp', function () {
+  var p = capOut(function () { mt.profile('mtest', { showCmd: false, _pgOps: { inprog: [], partial: { why: 'getMore', n: 7 } } }); });
+  if (ckProf44) print(!/没查 level/.test(p) ? 'read as usual' : p);
+  else print(/注意：这些库没查 level：mtest: 正在执行的操作只取到前 7 条（\$currentOp 没读完），不知道库上有没有占着写锁的操作/.test(p) ? 'not read' : p);
+}, [ckProf44 ? 'read as usual' : 'not read']);
 run('timeout mt.check', function () { timeoutAll(function () { mt.check({ table: true }); }); }, ['| 冗余索引 ', '没查：前面的 find local.oplog.rs', '（有命令超过 maxTimeMS，跳过了逐个集合的检查）']);
 run('timeout en', function () { mt.config({ lang: 'en' }); try { timeoutAll(function () { mt.dbs(); }); } finally { mt.config({ lang: 'zh' }); } }, [
   'mongotab: listDatabases did not return within 10000 ms (maxTimeMS): the server may be busy or out of read tickets; mt.ps() and mt.status() need no ticket and still work'
@@ -2031,16 +2055,25 @@ run('pressure guard injected', function () {
   old.wiredTiger.concurrentTransactions = { read: { out: 1, totalTickets: 128 }, write: { out: 2, totalTickets: 128 } };
   out = capOut(function () { mt.frag('mtest', { _pressure: old, showCmd: false }); });
   print(/^pressureGuard: cacheUsed 96\.0%（CRIT ≥ 95%）\n/.test(out) && /\n +unknown: queue、conns（拿不到，没算）\n/.test(out) ? 'ok old' : out);
-  // 拿不到 serverStatus：写一行，照常执行
-  out = capOut(function () { mt.frag('mtest', { _pressure: function () { throw new Error('not authorized on admin to execute command { serverStatus: 1 }'); }, showCmd: false }); });
-  print(/^注意：压力保护没能检查（not authorized on admin to execute command \{ serverStatus: 1 \}），照常执行\n/.test(out) && /\| orders /.test(out) ? 'ok no check' : out);
+  // 拿不到 serverStatus（没权限、超时、网络错误）：UNKNOWN，不说成 CRIT，但和 CRIT 一样处理——不能降级的不执行，能降级的降级；ignorePressure 照样执行
+  var noSS = function () { throw new Error('not authorized on admin to execute command { serverStatus: 1 }'); };
+  out = capOut(function () { mt.frag('mtest', { _pressure: noSS, showCmd: false }); });
+  print(/^pressureGuard: UNKNOWN：serverStatus 失败（not authorized on admin to execute command \{ serverStatus: 1 \}），看不出实例的压力，按 CRIT 一样处理\n/.test(out) &&
+    /\n +executed: 没有执行\n/.test(out) && !/unknown: /.test(out) && !/\| orders /.test(out) ? 'ok no check stops' : out);
+  out = capOut(function () { mt.latency({ _pressure: noSS, interval: 0, showCmd: false }); });
+  print(/^pressureGuard: UNKNOWN：serverStatus 失败/.test(out) && /executed: \{quick: true\} L1 只看整台/.test(out) ? 'ok no check degrades' : out);
+  out = capOut(function () { mt.frag('mtest', { _pressure: noSS, ignorePressure: true, showCmd: false }); });
+  print(/executed: 按 \{ignorePressure: true\} 照样执行/.test(out) && /\| orders /.test(out) ? 'ok no check forced' : out);
+  // 五项一项都拿不到：同样是 UNKNOWN
+  out = capOut(function () { mt.frag('mtest', { _pressure: { ok: 1 }, showCmd: false }); });
+  print(/^pressureGuard: UNKNOWN：serverStatus 里缓存、票据、锁队列、连接数一项都没有/.test(out) && /executed: 没有执行/.test(out) ? 'ok no fields' : out);
   // 没有 CRIT 什么都不多打；阈值能调
   out = capOut(function () { mt.frag('mtest', { _pressure: cache(500), showCmd: false }); mt.frag('mtest', { _pressure: cache(960), thresholds: { cacheUsed: [97, 99] }, showCmd: false }); });
   print(!/pressureGuard|压力保护/.test(out) && /\| orders /.test(out) ? 'ok quiet' : out);
   // desc / bigdocs 原有的 force 不绕过压力保护
   out = capOut(function () { mt.bigdocs(c, { _pressure: cache(960), force: true }); });
   print(/executed: 没有执行/.test(out) ? 'ok force is not ignorePressure' : out);
-}, ['ok 8.0', 'ok old', 'ok no check', 'ok quiet', 'ok force is not ignorePressure']);
+}, ['ok 8.0', 'ok old', 'ok no check stops', 'ok no check degrades', 'ok no check forced', 'ok no fields', 'ok quiet', 'ok force is not ignorePressure']);
 run('mt.help pressure line', function () {
   var out = capOut(function () { mt.help('frag'); mt.help('hot'); });
   var ps = capOut(function () { mt.help('ps'); });
