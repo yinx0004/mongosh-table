@@ -2253,6 +2253,33 @@ var big = []; for (var bi = 0; bi < 100001; bi++) big.push({ i: bi });
 dsc.big.insertMany(big, { ordered: false }); big = null;
 run('mt.desc big sample', function () { mt.desc(dsc.big, { sample: 6000 }); }, ['要抽 6000 条，不少于集合 100001 条的 5%：这时 $sample 会扫描全表（', '）再随机排序。少抽一些，如 {sample: 5000}']);
 run('mt.desc big sample ok', function () { mt.desc(dsc.big, { sample: 100, showCmd: false, table: true }); }, ['sampled: 100']);
+// 抽样保护（#136）：统计不全时取前 N 条（不当成 0）；看不到类型、viewOn 链读不全时不抽；经 mongos 时按每个分片看；
+// 提示里写的是 force；ignorePressure 不改变抽样方式（_infos 代替 listCollections，_csDocs 代替 $collStats 的结果）
+run('mt.desc sampling guard', function () {
+  var d1 = function (o) { return capOut(function () { mt.desc(dsc.o, Object.assign({ table: true }, o)); }); };
+  var a = d1({ _csDocs: [{ storageStats: {} }] });
+  print(a.indexOf('aggregate([{$limit: 1000}])') >= 0 && a.indexOf('取的是前 3 条，不是随机抽样：拿不到集合的条数和大小') >= 0 && !/\n +count: /.test(a) ? 'ok no stats' : a);
+  var z = d1({ _csDocs: [{ storageStats: { count: 0, size: 0 } }] });
+  print(z.indexOf('aggregate([{$sample: {size: 1000}}])') >= 0 ? 'ok empty is known' : z);
+  var nt = d1({ _infos: function () { return null; } });
+  print(nt.indexOf('mongotab: 看不到 mtdesc.o 的类型（listCollections 失败）') >= 0 && nt.indexOf('{force: true}') >= 0 ? 'ok no type' : nt);
+  var nf = d1({ _infos: function () { return null; }, force: true });
+  print(nf.indexOf('aggregate([{$sample: {size: 1000}}])') >= 0 ? 'ok no type force' : nf);
+  var view = function (on) { return [{ name: 'x', type: 'view', options: { viewOn: on, pipeline: [{ $match: {} }] } }]; };
+  var br = d1({ _infos: function (nm) { return nm === 'o' ? view('gone') : null; } });
+  print(br.indexOf('mongotab: 视图 mtdesc.o 依赖的视图读不全（viewOn 链在 gone 断了') >= 0 ? 'ok chain broken' : br);
+  var lp = d1({ _infos: function (nm) { return view(nm); } });
+  print(lp.indexOf('mongotab: 视图 mtdesc.o 依赖的视图读不全') >= 0 ? 'ok chain too deep' : lp);
+  var sh = function (sz2) { return [{ shard: 'sh1', storageStats: { count: 200000, size: 10 * 1048576 } }, { shard: 'sh2', storageStats: { count: 3000, size: sz2 } }]; };
+  var bs = d1({ _csDocs: sh(80 * 1048576) });
+  print(bs.indexOf('mongotab: 要抽 1000 条：经 mongos 时每个分片都按 1000 条抽，分片 sh2 只有 3000 条（80.0 MB）') >= 0 && bs.indexOf('如 {sample: 149}') >= 0 ? 'ok per shard' : bs);
+  var ok2 = d1({ _csDocs: sh(189000) });
+  print(ok2.indexOf('aggregate([{$sample: {size: 1000}}])') >= 0 ? 'ok small shard' : ok2);
+  var ip = capOut(function () { mt.desc(dsc.v3, { ignorePressure: true }); });
+  print(ip.indexOf('视图的管道里有 $group') >= 0 && ip.indexOf('确定要做就加 {force: true}') >= 0 && ip.indexOf('ignorePressure') < 0 ? 'ok force wording' : ip);
+  var bd = capOut(function () { mt.bigdocs(dsc.o, { _csDocs: [{ storageStats: {} }], showCmd: false }); });
+  print(bd.indexOf('取的是前 3 条，不是随机抽样：拿不到集合的条数和大小') >= 0 && bd.indexOf('只看了前 3 条：这里没有大文档不代表整个集合没有') >= 0 ? 'ok bigdocs first' : bd);
+}, ['ok no stats', 'ok empty is known', 'ok no type', 'ok no type force', 'ok chain broken', 'ok chain too deep', 'ok per shard', 'ok small shard', 'ok force wording', 'ok bigdocs first']);
 // 读到 maxBytes 就停（文档很大时抽样也可能读出几个 GB）：每条约 40 B，上限 1000 字节，读到二十多条就停
 run('mt.desc maxBytes', function () {
   var out = capOut(function () { mt.desc(dsc.big, { sample: 100, maxBytes: 1000, showCmd: false, table: true }); });

@@ -218,6 +218,13 @@ run('mongos: mt.pool', function () {
   out = capOut(function () { mt.pool({ all: true, showCmd: false }); });
   print(/── 各连接池 ──/.test(out) && /\| NetworkInterface\w+-TaskExecutorPool-\d+ /.test(out) ? 'per pool' : out);
 }, ['header', 'cfg primary', 'sh1 primary', 'sh2 primary', 'sh3 primary', 'slowWaits right', 'no notes', 'per pool']);
+// 抽样保护经 mongos（#136）：$collStats 每个分片一条，按每个分片判断；分片都小时照常 $sample，count 是各分片的和
+run('mongos: mt.desc samples per shard', function () {
+  var out = capOut(function () { mt.desc('shop.orders', { table: true }); });
+  var sum = 0, shards = db.getSiblingDB('shop').orders.aggregate([{ $collStats: { storageStats: {} } }]).toArray();
+  shards.forEach(function (x) { sum += Number(x.storageStats.count); });
+  print(shards.length >= 2 && out.indexOf('aggregate([{$sample: {size: 1000}}])') >= 0 && new RegExp('\\n +count: ' + sum + '\\n').test(out) ? 'ok per-shard stats' : shards.length + ' ' + sum + '\n' + out);
+}, ['ok per-shard stats']);
 run('mongos: mt.shards help', function () { mt.help('shards'); }, ['mt.shards() — ', 'MySQL: sh.status()']);
 
 finish();
