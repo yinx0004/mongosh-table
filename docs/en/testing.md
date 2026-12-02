@@ -62,6 +62,12 @@ test/cmdfail.sh mongo:3.6 mongo:4.4 mongo:8.0
 ```
 
 ```bash
+# connection storm (1000 idle connections + one idle transaction): bytes and time per $currentOp-based command (not in CI)
+test/storm.sh mongo:4.0
+git show main:mongotab.js > /tmp/mt-main.js && test/storm.sh mongo:4.0 1000 /tmp/mt-main.js   # compare with main
+```
+
+```bash
 # formatting only, no database
 mongosh --nodb test/format.js
 test/format.sh mongo:4.0

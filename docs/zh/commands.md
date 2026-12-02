@@ -137,7 +137,11 @@ mt.ps() — 正在执行的操作    MySQL: SHOW PROCESSLIST
   - 读票据用完时还能用的：`$currentOp`、`serverStatus`、`replSetGetStatus`、`top`、`lockInfo`、`getLog`、`getParameter` 不用票据（实测 4.4～8.0），所以 `mt.ps()`、`mt.locks()`、`mt.conns()`、`mt.status()`、`mt.engine()`、`mt.repl()` 照常出结果，可以用来看是谁占着票据。
   - 逐个集合查的命令（`mt.colls()`、`mt.frag()`、`mt.cache()`、`mt.ttl()`、`mt.unusedIdx()`、`mt.dupIdx()`、`mt.latency()`、`mt.check()`）默认最多查 1000 个集合、30 秒（`maxColls`、`budgetMs`；`mt.config()` 或这一次的选项可以改，`0` = 不限），没查全时表下注明“只查了前 N/M 个集合”。
   - 打开的文件和连接快到上限（`maxOpenFiles`）的 80% 时也会停，这一条不能关。多久看一次按离 80% 还剩多少定：一个集合最多打开 65 个文件（集合本身和最多 64 个索引），余量不到 65 个就停，所以 MongoTab 自己不会把它推过 80%（别的连接、别的操作同时打开文件时仍可能越过），余量大时很少看。拿不到上限或打开文件数时（不是 Linux、连的是 mongos），表下会写明这层保护不可用。原因是：`$collStats` 会让 WiredTiger 打开平时关着的集合和索引文件，实测 3000 个集合时，`mt.cache()` 让 mongod 打开的文件从 48 个涨到 9051 个，集合再多可能超过上限（Too many open files）。
-  - 查运行中的操作（`mt.ps()`、`mt.conns()`、`mt.locks()`、`mt.txns()`、`mt.builds()` 等）用 `$currentOp` 聚合分批取：`currentOp` 命令的结果装在一个文档里，连接、会话很多时超过 16MB 就失败。`mt.ps()` 的过滤、排序和条数在服务端做，连接风暴时也只传回要显示的几十条（默认 20 条）。
+  - 查运行中的操作（`mt.ps()`、`mt.conns()`、`mt.locks()`、`mt.txns()`、`mt.builds()` 等）用 `$currentOp` 聚合分批取：`currentOp` 命令的结果装在一个文档里，连接、会话很多时超过 16MB 就失败。
+    - 只取用得到的：每个命令在服务端按它用到的条件过滤（`mt.txns()` 只取带事务的，`mt.builds()` 只取建索引的，`mt.check()` 只取超过阈值的长操作、在等锁的、带事务的和建索引的），不取空闲连接；空闲的事务在 `idleSessions` 里，照样看得到。4.0 上 1000 个空闲连接加一个空闲事务实测：`mt.txns()` 传回 1 条，原来是 1028 条。4.4 起驱动的心跳长轮询算活跃操作，所以只关掉空闲连接不够，要按条件过滤。`mt.ps()` 的过滤、排序和条数也在服务端做，连接风暴时只传回要显示的几十条（默认 20 条）。
+    - 最多读 `maxEntries` 条（默认 1 万，`0` = 不限；`mt.conns()` 用 `enumLimit`，`mt.hot()` 等的 `maxEntries` 另有含义，`$currentOp` 用固定的 1 万）。多取一条判断是不是真的截断了，读到上限就停、关掉游标，表下写明“只读到前 N 条”，没列出的不代表没有；`mt.check()` 里用到它的几项有发现照常报，没发现是 UNKNOWN。`limit` 是显示几行，`maxEntries` 是安全上限，`limit: 0` 也受它限制。
+    - `budgetMs` 只在两批结果之间检查，打断不了正在执行的命令；getMore 不能带 `maxTimeMS`（3.6～8.0.4 都报 BadValue）。
+    - 只在版本不支持时（3.6 不认 `idleSessions`）退回 `currentOp` 命令，带上同样的过滤条件；超时、网络错误等不退回，不再把全部操作枚举一遍，直接报出来。
   - `mt.conns()` 要枚举所有连接（`$currentOp` 带空闲连接）。当前连接数到了 `enumLimit`（默认 10000），或者压力大时（和压力保护同样的五项、同样的 CRIT 阈值，默认路径也算），只显示表头、不枚举。`{all: true}` 只绕过连接数阈值，`{ignorePressure: true}` 只绕过压力保护。取结果超过 `budgetMs` 时停下并关掉游标。
   - `mt.desc()` 在视图和时序集合上不做会全表扫描的 `$sample`，见 [mt.desc()](storage.md#mtdesc集合的字段结构)。
 - **采样两次的命令**（`mt.status()`、`mt.engine()`、`mt.qstats()`、`mt.cmdstats()`、`mt.top()`、`mt.hot()`、`mt.latency()`、`mt.flow()`）：两次之间连到了别的节点（切主后 shell 重连到新的主节点），或者 mongod 重启过（`uptime` 比第一次的加上中间过的时间少），计数器不能相减，这时改用第二次取到的启动以来累计值，开头写明原因，不会算出负数或者离谱的速率。逐集合的计数变小了（集合删掉重建过）时，这些集合不列出，表下写明。老的 mongo shell 在 mongod 重启后不会自动重连，这时直接报网络错误。

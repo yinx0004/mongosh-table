@@ -62,6 +62,12 @@ test/cmdfail.sh mongo:3.6 mongo:4.4 mongo:8.0
 ```
 
 ```bash
+# 连接风暴（1000 个空闲连接 + 一个空闲事务）：读 $currentOp 的命令各传回多少字节、要多久（不在 CI 里）
+test/storm.sh mongo:4.0
+git show main:mongotab.js > /tmp/mt-main.js && test/storm.sh mongo:4.0 1000 /tmp/mt-main.js   # 和 main 比
+```
+
+```bash
 # 只测排版，不连数据库
 mongosh --nodb test/format.js
 test/format.sh mongo:4.0

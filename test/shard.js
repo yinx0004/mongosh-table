@@ -172,7 +172,7 @@ run('mongos: mt.cmdstats', function () {
 }, ['ok find on mongos', 'ok sampled group']);
 // mt.hot 经 mongos：没有 top，只看执行中的写入
 run('mongos: mt.hot', function () { mt.hot({ interval: 0 }); }, [
-  "-- db.getSiblingDB('admin').aggregate([{$currentOp: {allUsers: true}}, {$match: {active: true}}])",
+  "-- db.getSiblingDB('admin').aggregate([{$currentOp: {allUsers: true, idleConnections: false, idleSessions: false, truncateOps: true}}, {$match: {active: true}}, {$limit: 10001}])",
   '注意：各集合的写入速率要连 mongod 看（mongos 上没有 top 命令），这里只看执行中的写入', '── 这一刻同时在改同一个文档的写操作 ──'
 ]);
 run('mongos: mt.hot history', function () { mt.hot({ history: true, interval: 0, showCmd: false }); }, [

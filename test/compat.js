@@ -138,7 +138,7 @@ run('mt.ps bad sort', function () { mt.ps({ sort: 'x' }); }, ["mongotab: mt.ps()
 run('mt.ps limit 50', function () { mt.ps({ limit: 50 }); }, ['{$sort: {secs_running: -1}}, {$limit: 51}]']);
 run('mt.ps ignores config limit', function () { mt.config({ limit: 5 }); try { mt.ps(); } finally { mt.config({ limit: 50 }); } }, ['{$sort: {secs_running: -1}}, {$limit: 21}]']);
 run('mt.ps more', function () { mt.ps({ all: true, limit: 1, cols: 'opid' }); }, ['{$limit: 2}]', '1 row in set', '只列了前 1 个，还有更多：{limit: 0} 全部列出']);
-run('mt.ps sort client-side', function () { mt.ps({ all: true, sort: { client: 1 }, limit: 1, cols: 'opid' }); }, ["{$currentOp: {allUsers: true, idleConnections: true}}])，去掉 $currentOp 自己", '1 row in set  (共 ']);
+run('mt.ps sort client-side', function () { mt.ps({ all: true, sort: { client: 1 }, limit: 1, cols: 'opid' }); }, ["{$currentOp: {allUsers: true, idleConnections: true}}, {$limit: 10001}])，去掉 $currentOp 自己", '1 row in set  (共 ']);
 run('mt.ps filters on server', function () { mt.ps({ secs: 5, ns: 'mtslow' }); }, ['{$match: {active: true, secs_running: {$gte: 5}, $or: [{ns: mtslow}, {ns: {$regex: ^mtslow\\.}}]}}']);
 // mt.builds：打开让建索引停在中途的 fail point（4.4 起和之前名字不同），写入 mtbuild.go，
 // run.sh 起的 builder 就会开始建 {a: 1, b: 1}；看完关掉 fail point，等它建完
@@ -151,7 +151,7 @@ var building = function () {
   return db.adminCommand({ currentOp: 1, $all: true }).inprog.some(function (op) { return /index build/i.test(op.msg || ''); });
 };
 for (var bi = 0; bi < 60 && !building(); bi++) sleep(250);
-run('mt.builds', function () { mt.builds({ table: true }); }, ["-- db.getSiblingDB('admin').aggregate([{$currentOp: {allUsers: true, idleConnections: true}}])", '| mtbuild.c ', '| a_1_b_1 ', '{a: 1, b: 1}', '| phase ']);
+run('mt.builds', function () { mt.builds({ table: true }); }, ["-- db.getSiblingDB('admin').aggregate([{$currentOp: {allUsers: true, idleConnections: false, idleSessions: false, truncateOps: true}}, {$match: {$or: [{msg: {$regex: index build, $options: i}}, {command.createIndexes: {$exists: true}}]}}, {$limit: 10001}])", '| mtbuild.c ', '| a_1_b_1 ', '{a: 1, b: 1}', '| phase ']);
 buildFp.forEach(function (f) { db.adminCommand({ configureFailPoint: f, mode: 'off' }); });
 // 建完的标准：索引已出现、建索引线程已结束、客户端的 createIndexes 也已返回（8.0 上它会多等一会儿提交）
 var createPending = function () {
@@ -272,7 +272,7 @@ run('mt.locks all', function () { mt.locks({ all: true }); }, ['-- db.adminComma
 run('mt.waits', function () {
   var v = db.version().split('.').map(Number), v42 = v[0] > 4 || v[0] === 4 && v[1] >= 2, v70 = v[0] >= 7;
   var out = capOut(function () { mt.waits(); });
-  print(out.indexOf('-- db.serverStatus(): locks, wiredTiger, queues, flowControl, metrics.operation; ' + "db.getSiblingDB('admin').aggregate([{$currentOp: {allUsers: true}}, {$match: {active: true}}])，间隔 1 秒采样两次") === 0 ? 'ok cmd' : out);
+  print(out.indexOf('-- db.serverStatus(): locks, wiredTiger, queues, flowControl, metrics.operation; ' + "db.getSiblingDB('admin').aggregate([{$currentOp: {allUsers: true, idleConnections: false, idleSessions: false, truncateOps: true}}, {$match: {active: true}}, {$limit: 10001}])，间隔 1 秒采样两次") === 0 ? 'ok cmd' : out);
   print(/\n *activeOps: \d+\n *waitingForLock: \d+\n/.test(out) && /\n *lockQueue: readers \d+, writers \d+\n/.test(out) && /\n *cacheUsed: \d+\.\d%\n/.test(out) &&
     /waitingForFlowControl: \d+/.test(out) === v42 ? 'ok head' : out);
   print(/\| lock +\| Global +\| +[\d.]+ \| +[\d.]+ \|/.test(out) && /\| lock +\| Database +\|/.test(out) && /\| lock +\| Collection +\|/.test(out) &&
@@ -346,7 +346,7 @@ if (TXN) {
   sess.startTransaction();
   sess.getDatabase('mtx').c.insertOne({ a: 1 });
   run('mt.txns', function () { mt.txns({ table: true }); }, [
-    "-- db.serverStatus().transactions，间隔 1 秒采样两次，带 /s 的是每秒的量; db.getSiblingDB('admin').aggregate([{$currentOp: {allUsers: true, idleConnections: true}}]) → transaction",
+    "-- db.serverStatus().transactions，间隔 1 秒采样两次，带 /s 的是每秒的量; db.getSiblingDB('admin').aggregate([{$currentOp: {allUsers: true, idleConnections: false, idleSessions: true, truncateOps: true}}, {$match: {transaction: {$exists: true}}}, {$limit: 10001}])",
     'open: 1\n', 'inactive: 1\n', 'started/s: ', 'committed/s: ', 'aborted/s: ', 'lifetimeLimit: 1m 0s\n', 'lockTimeout: 5 ms\n', '| lsid ', '| idle ', '| openSecs ',
     '; getParameter: transactionLifetimeLimitSeconds, maxTransactionLockRequestTimeoutMillis'
   ]);
@@ -358,10 +358,68 @@ if (TXN) {
   }, ['ok totals', 'ok prepared']);
   run('mt.txns secs filter', function () { mt.txns({ secs: 100000 }); }, ['Empty set']);
   run('mt.txns sort asc', function () { mt.txns({ sort: 'asc', cols: 'state,openSecs' }); }, ['| idle  ']);
+  // 退回 currentOp 命令时带上同样的过滤条件，服务端真的按它过滤（聚合用 _curRun 报 FailedToParse，currentOp 命令照常发给服务器）
+  run('currentOp fallback filters on the server', function () {
+    var sent = [];
+    var fb = function (d, cmd) {
+      sent.push(cmd);
+      if (cmd.aggregate) return { ok: 0, code: 9, codeName: 'FailedToParse', errmsg: "Unrecognized option 'idleSessions' in $currentOp stage." };
+      return d.runCommand(cmd);
+    };
+    var out = capOut(function () { mt.txns({ interval: 0, showCmd: false, table: true, _curRun: fb }); });
+    var fc = sent[1] || {};
+    print(sent.length === 2 && fc.currentOp === 1 && fc.$all === true && JSON.stringify(fc.$and) === '[{"transaction":{"$exists":true}}]' ? 'ok cmd' : JSON.stringify(sent));
+    print(/\| idle +\|/.test(out) && /1 row in set/.test(out) ? 'ok rows' : out);
+  }, ['ok cmd', 'ok rows']);
   sess.abortTransaction();
 }
 run('mt.txns bad sort', function () { mt.txns({ sort: 'x' }); }, ["mongotab: mt.txns() 的 sort 可以是 'desc'"]);
 run('mt.txns none', function () { mt.txns(); }, ['没有未提交的事务']);
+// curOps：maxEntries 截断（首批就超、续批才超、正好等于上限）和关游标；只在版本不支持时退回 currentOp 命令，
+// 超时和其他错误不重新枚举；mt.check 截断时有发现照常报、没发现是 UNKNOWN（_curRun 直接给 $currentOp 的结果）
+run('currentOp bounds', function () {
+  var op = function (i) { return { opid: i, active: true, secs_running: i, op: 'query', ns: 'x.y', client: '10.0.0.1:5000', command: { find: 'y' } }; };
+  var fake = function (batches, rec) {
+    var i = 0;
+    return function (d, cmd) {
+      rec.push(Object.keys(cmd)[0]);
+      if (cmd.killCursors) { rec.killed = String(cmd.cursors[0]); return { ok: 1 }; }
+      var b = batches[i] || [], first = i === 0;
+      i++;
+      var cur = { id: i < batches.length ? 7 : 0, ns: 'admin.$cmd.aggregate' };
+      cur[first ? 'firstBatch' : 'nextBatch'] = b;
+      return { ok: 1, cursor: cur };
+    };
+  };
+  var ps = function (batches, max, rec) { return capOut(function () { mt.ps({ all: true, limit: 0, showCmd: false, table: true, cols: 'opid', maxEntries: max, _curRun: fake(batches, rec) }); }); };
+  var r1 = [], o1 = ps([[op(1), op(2), op(3), op(4), op(5)]], 3, r1);
+  print(/3 rows in set/.test(o1) && o1.indexOf('注意：$currentOp 只读到前 3 条（到了 maxEntries 3') >= 0 && r1.join() === 'aggregate' ? 'ok first batch' : r1.join() + '\n' + o1);
+  var r2 = [], o2 = ps([[op(1), op(2)], [op(3), op(4)], [op(5)]], 3, r2);
+  print(/3 rows in set/.test(o2) && o2.indexOf('只读到前 3 条') >= 0 && r2.join() === 'aggregate,getMore,killCursors' && r2.killed === '7' ? 'ok getMore' : r2.join() + ' ' + r2.killed + '\n' + o2);
+  var r3 = [], o3 = ps([[op(1), op(2)], [op(3)]], 3, r3);
+  print(/3 rows in set/.test(o3) && o3.indexOf('只读到前') < 0 && r3.join() === 'aggregate,getMore' ? 'ok exact' : r3.join() + '\n' + o3);
+  var r4 = [], o4 = ps([[op(1), op(2), op(3), op(4)]], 0, r4);
+  print(/4 rows in set/.test(o4) && o4.indexOf('只读到前') < 0 ? 'ok no cap' : o4);
+  var er = function (err) {
+    var rec = [], out = capOut(function () { mt.ps({ all: true, limit: 0, showCmd: false, _curRun: function (d, cmd) { rec.push(Object.keys(cmd)[0]); return err; } }); });
+    return rec.join() + '|' + out;
+  };
+  var tmo = er({ ok: 0, code: 50, codeName: 'MaxTimeMSExpired', errmsg: 'operation exceeded time limit' });
+  print(tmo.indexOf('aggregate|') === 0 && tmo.indexOf('mongotab: $currentOp 没在') >= 0 ? 'ok timeout no fallback' : tmo);
+  var oth = er({ ok: 0, code: 6, codeName: 'HostUnreachable', errmsg: 'boom' });
+  print(oth.indexOf('aggregate|') === 0 && oth.indexOf('mongotab: $currentOp 执行失败：HostUnreachable: boom') >= 0 ? 'ok error no fallback' : oth);
+  var fpr = [], fpo = capOut(function () {
+    mt.ps({ all: true, limit: 0, showCmd: false, table: true, cols: 'opid', maxEntries: 2, _curRun: function (d, cmd) {
+      fpr.push(cmd);
+      return cmd.aggregate ? { ok: 0, code: 9, codeName: 'FailedToParse', errmsg: "Unrecognized option 'idleSessions' in $currentOp stage." } : { ok: 1, inprog: [op(1), op(2), op(3)] };
+    } });
+  });
+  print(fpr.length === 2 && fpr[1].currentOp === 1 && fpr[1].$all === true && Array.isArray(fpr[1].$and) && /2 rows in set/.test(fpo) && fpo.indexOf('只读到前 2 条') >= 0 ? 'ok fallback + max' : JSON.stringify(fpr) + '\n' + fpo);
+  var tx = { active: false, lsid: { id: 'l1' }, client: '10.0.0.2:5000', transaction: { parameters: { txnNumber: 1, autocommit: false }, timeOpenMicros: 4e7 } };
+  var lo = { opid: 9, active: true, secs_running: 700, op: 'query', ns: 'x.y', client: '10.0.0.9:5000', command: { find: 'y' } };
+  var ck = capOut(function () { mt.check({ quick: true, domain: 'concurrency,transactions', showCmd: false, maxEntries: 1, _curRun: fake([[lo, tx]], []) }); });
+  print(/长时间运行的操作 +\| CRIT/.test(ck) && /长事务 +\| UNKNOWN +\| \$currentOp 只读到前 1 条/.test(ck) && /等锁的操作 +\| UNKNOWN/.test(ck) ? 'ok check partial' : ck);
+}, ['ok first batch', 'ok getMore', 'ok exact', 'ok no cap', 'ok timeout no fallback', 'ok error no fallback', 'ok fallback + max', 'ok check partial']);
 run('mt.frag', function () { mt.frag('mtest'); }, ["-- db.getSiblingDB('mtest').getCollectionInfos()", '| orders ', '| disk ', '| reusable ', '| indexDisk ', '合计可回收 ']);
 run('mt.frag db handle', function () { mt.frag(tdb, { cols: 'name,disk', showCmd: false }); }, ['| orders ']);
 run('mt.cache', function () { mt.cache(); }, ['-- db.serverStatus().wiredTiger.cache', 'used: ', '| ns ', '| dataCached ', '| indexCached ', '| mtest.orders ', '以上集合在缓存里合计 ']);
@@ -1208,7 +1266,7 @@ run('mt.hot totals', function () {
   for (var i = 0; i < 3; i++) hd.c.insertOne({ _id: i, n: 0 });
   hd.c.updateOne({ _id: 0 }, { $inc: { n: 1 } }); hd.c.updateOne({ _id: 1 }, { $inc: { n: 1 } }); hd.c.deleteOne({ _id: 2 });
   var out = capOut(function () { mt.hot('mthot', { interval: 0 }); });
-  print(out.indexOf("-- db.adminCommand({top: 1})，启动以来累计; db.getSiblingDB('admin').aggregate([{$currentOp: {allUsers: true}}, {$match: {active: true}}])") === 0 ? 'ok cmd line' : out);
+  print(out.indexOf("-- db.adminCommand({top: 1})，启动以来累计; db.getSiblingDB('admin').aggregate([{$currentOp: {allUsers: true, idleConnections: false, idleSessions: false, truncateOps: true}}, {$match: {active: true}}, {$limit: 10001}])") === 0 ? 'ok cmd line' : out);
   print(/── 各集合的写入（top） ──\n\+.*\n\| ns +\| inserts \| updates \| deletes \| writeMs \|/.test(out) && /\| mthot\.c +\| +3 \| +2 \| +1 \| +[\d.]+ \|/.test(out) ? 'ok top counts' : out);
   print(out.indexOf('── 这一刻同时在改同一个文档的写操作 ──\n没有两个以上的写操作在改同一个文档') >= 0 && out.indexOf('── 这一刻同一种写法的并发写操作 ──\n没有两个以上的写操作用同一种写法') >= 0 &&
     out.indexOf('注意：只看这一刻正在执行的写操作') >= 0 ? 'ok none now' : out);
@@ -1930,7 +1988,11 @@ run('timeout maxTimeMS 0', function () { timeoutAll(function () { mt.dbs({ maxTi
 run('timeout mt.colls', function () { timeoutAll(function () { mt.colls('mtcheck'); }); }, ['mongotab: listCollections 没在 10000 ms 内返回']);
 run('timeout mt.oplog', function () { timeoutAll(function () { mt.oplog(); }); }, ['mongotab: find local.oplog.rs 没在 10000 ms 内返回']);
 run('timeout mt.users', function () { timeoutAll(function () { mt.users(); }); }, [' 没在 10000 ms 内返回（maxTimeMS）']);
-run('timeout mt.ps', function () { timeoutAll(function () { mt.ps({ all: true, limit: 1, cols: 'opid' }); }); }, ['1 row in set']);
+// $currentOp 超时不退回 currentOp 命令再枚举一遍：报出来，不出表（$currentOp 不用读票据，4.4～8.0 实测；超时多半是服务器忙）
+run('timeout mt.ps', function () {
+  var out = capOut(function () { timeoutAll(function () { mt.ps({ all: true, limit: 1, cols: 'opid' }); }); });
+  print(out.indexOf('mongotab: $currentOp 没在 10000 ms 内返回（maxTimeMS）：服务器可能很忙。没有退回 currentOp 命令') >= 0 && !/row in set/.test(out) ? 'ok no fallback' : out);
+}, ['ok no fallback']);
 // mt.conns() 的 $currentOp 超时：不退回 currentOp 命令（要枚举全部连接，代价差不多），表头照常、后面写原因
 run('timeout mt.conns', function () {
   var out = capOut(function () { timeoutAll(function () { mt.conns({ showCmd: false }); }); });
