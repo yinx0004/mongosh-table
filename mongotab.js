@@ -846,7 +846,8 @@
           '',
           '  示例：'
         ].concat(HELP_EXAMPLES, ['', '  显示约定：' + (v.nullText || '空白') + ' = 值为 null；空白 = 空字符串 ""；' +
-          (v.missingText || '空白') + ' = 该文档没有这个字段（竖排里直接不显示）。CSV 相同']);
+          (v.missingText || '空白') + ' = 该文档没有这个字段（竖排里直接不显示）。CSV 相同',
+          '  控制字符（ESC、BEL 等，字段名里的也一样）显示成 \\xNN，终端不会执行；CSV 里可能被当成公式的字符串前面加 \'']);
       }
     },
     en: {
@@ -1593,7 +1594,8 @@
           '',
           '  Examples:'
         ].concat(HELP_EXAMPLES, ['', '  Conventions: ' + (v.nullText || 'blank') + ' = value is null; blank = empty string ""; ' +
-          (v.missingText || 'blank') + ' = the document has no such field (omitted in vertical output). Same in CSV']);
+          (v.missingText || 'blank') + ' = the document has no such field (omitted in vertical output). Same in CSV',
+          '  Control characters (ESC, BEL... in field names too) are shown as \\xNN and never reach the terminal; in CSV, strings a spreadsheet could take as a formula get a leading \'']);
       }
     }
   };
@@ -1602,7 +1604,11 @@
   function tplFn(s) {
     return function () {
       var a = arguments;
-      return s.replace(/\{(\d)(?:\|([^}]*))?\}/g, function (_, i, sep) { var v = a[i]; return sep != null && Array.isArray(v) ? v.join(sep) : v; });
+      return s.replace(/\{(\d)(?:\|([^}]*))?\}/g, function (_, i, sep) {
+        var v = a[i];
+        v = sep != null && Array.isArray(v) ? v.join(sep) : v;
+        return typeof v === 'string' ? escCtl(v, '\t\n') : v;   // 参数可能来自数据（库名、集合名、服务端的错误信息）：控制字符写成转义，换行和 TAB 留着
+      });
     };
   }
   function compileMsg(o) {
@@ -1783,8 +1789,11 @@
     for (i = 0; i < ks.length; i++) parts.push(ks[i] + ': ' + valText(v[ks[i]], true, o));
     return '{' + parts.join(', ') + '}';
   }
-  function escCtl(s) {
-    return s.replace(/\r\n|[\x00-\x1f\x7f]/g, function (c) {
+  // 控制字符写成可见的转义（ESC、BEL、OSC 这些不会被终端执行）。keep：原样留下的几个，如 CSV 的 '\t\r\n'。
+  // 转出来的 \xNN、\n 在 JS 字符串和正则里也是同一个字符，所以套在可复制的命令上不改变它的意思
+  function escCtl(s, keep) {
+    return String(s).replace(/\r\n|[\x00-\x1f\x7f]/g, function (c) {
+      if (keep && keep.indexOf(c) >= 0) return c;
       if (c === '\n' || c === '\r\n') return '\\n';
       if (c === '\t') return '\\t';
       if (c === '\r') return '\\r';
@@ -1909,7 +1918,7 @@
 
   // ───────────────────────── 渲染 ─────────────────────────
   function tableLines(flats, cols, o) {
-    var head = cols.map(function (c) { return clip(c, o.maxCol); });
+    var head = cols.map(function (c) { return clip(escCtl(c), o.maxCol); });   // 字段名也可能带控制字符
     var widths = head.map(dw);
     var numeric = fill(cols.length, true);
     var hasNum = fill(cols.length, false);
@@ -1942,13 +1951,13 @@
   }
   function kvLines(map, keys, o, out) {
     var kw = 0;
-    for (var i = 0; i < keys.length; i++) { var k = keys[i]; kw = Math.max(kw, dw(k)); }
+    for (var i = 0; i < keys.length; i++) { var k = escCtl(keys[i]); kw = Math.max(kw, dw(k)); }
     kw = Math.min(kw, 32);   // 个别超长 key 不拖累整列对齐
     for (var j = 0; j < keys.length; j++) {
       var k2 = keys[j];
       var v = map.get(k2), s = cellText(v, o);
       if (v === null || v === undefined) s = paint(o, DIM, s);
-      out.push(paint(o, BOLD, padL(k2, kw)) + ': ' + s);
+      out.push(paint(o, BOLD, padL(escCtl(k2), kw)) + ': ' + s);
     }
   }
   // 提示里写用户能直接再敲一遍的函数名：g() 调的就提示 g(...)；短名被占用时提示 mongotab.xxx
@@ -2004,13 +2013,14 @@
       var exc = childPats(key, o.exclude);
       var so = Object.assign({}, o, { cols: inc.pats, exclude: exc });
       if (out.length) out.push('');
-      out.push(paint(o, CYAN, '── ' + key + ' (' + list.length + ') ──'));
+      out.push(paint(o, CYAN, '── ' + escCtl(key) + ' (' + list.length + ') ──'));
       var shown = limitOf(o) < list.length ? list.slice(0, limitOf(o)) : list;
       renderRows(shown, so, out, false, list.length);
     }
   }
   function limitOf(o) { return o.limit > 0 ? o.limit : Infinity; }
 
+  var CSV_FORMULA = /^[\t\r\n]|^[\s\u3000]*[=+\-@\uFF1D\uFF0B\uFF0D\uFF20]/;
   function csvLines(x, o, out) {
     var rows = Array.isArray(x) ? x : [x];
     var flats = [], cols = [], seen = new StrMap();
@@ -2021,14 +2031,21 @@
       for (var fk = f.keys(), j = 0; j < fk.length; j++) if (!seen.has(fk[j])) { seen.set(fk[j], true); cols.push(fk[j]); }
     }
     cols = selectCols(cols, o.cols, o.exclude);
-    var q = function (s) { return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
-    out.push(cols.map(q).join(','));
+    // 控制字符只留 \t \r \n（按 CSV 规则放在引号里），其余的（含 ESC）写成 \xNN。
+    // 可能被电子表格当成公式的字符串（值和表头）前面加 '：以 = + - @ 开头（前面可以有空白，全角的也算），或以 TAB / CR / LF 开头。
+    // 只是缓解：不保证所有电子表格、保存后再打开都安全；加了 ' 就和原来的字符串不一样了。数字、日期等不是字符串的不动
+    var q = function (s, text) {
+      s = escCtl(s, '\t\r\n');
+      if (text && CSV_FORMULA.test(s)) s = "'" + s;
+      return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+    };
+    out.push(cols.map(function (c) { return q(c, true); }).join(','));
     for (var k2 = 0; k2 < flats.length; k2++) {
       var f2 = flats[k2];
       out.push(cols.map(function (c) {
         if (!f2.has(c)) return q(missingText(o));
         var v = f2.get(c);
-        return q(v === null || v === undefined ? String(o.nullText) : valText(v, false, o));
+        return q(v === null || v === undefined ? String(o.nullText) : valText(v, false, o), typeof v === 'string');
       }).join(','));
     }
   }
@@ -2501,7 +2518,7 @@
     return out;
   }
   function dbaOpts(opts, right) { return makeOpts(opts, { _fn: 'table', _right: right || [] }); }
-  function cmdLine(o, text, out) { if (o.showCmd !== false) out.push(paint(o, DIM, '-- ' + text)); }
+  function cmdLine(o, text, out) { if (o.showCmd !== false) out.push(paint(o, DIM, '-- ' + escCtl(text))); }
   function rowsOut(rows, o, out) {
     var lim = limitOf(o);
     renderRows(rows.length > lim ? rows.slice(0, lim) : rows, o, out, false, rows.length);
@@ -3204,7 +3221,7 @@
     if (!pressureGuard(o, out, 'colls', -1, null)) { emit(out); return; }   // 压力大时不执行
     var d = isDbHandle(dbName) ? dbName : dbName ? curDb().getSiblingDB(String(dbName)) : curDb();
     var dn = d.getName();
-    cmdLine(o, "db.getSiblingDB('" + dn + "').getCollectionInfos(); each: aggregate([{$collStats: {storageStats: {}}}])", out);
+    cmdLine(o, "db.getSiblingDB(" + jsStr(dn) + ").getCollectionInfos(); each: aggregate([{$collStats: {storageStats: {}}}])", out);
     var rows = [], to = walkOpts(o), ks = collNames(d, o), go = walker(to, ks.length);
     for (var i = 0; i < ks.length && go(i); i++) {
       var name = ks[i];
@@ -3266,7 +3283,7 @@
   function idx(coll, opts) {
     var o = dbaOpts(opts, ['disk']), out = [];
     var c = resolveColl(coll), d = c.getDB(), cn = c.getName();
-    cmdLine(o, "db.getSiblingDB('" + d.getName() + "').getCollection('" + cn + "').getIndexes(); aggregate([{$indexStats: {}}])", out);
+    cmdLine(o, "db.getSiblingDB(" + jsStr(d.getName()) + ").getCollection(" + jsStr(cn) + ").getIndexes(); aggregate([{$indexStats: {}}])", out);
     var ixs = idxList(c, o);
     var usage = indexUsage(c, o);
     var cs = collStats(d, cn, o);
@@ -4514,7 +4531,7 @@
     var x = dbArg(dbName, opts), o = dbaOpts(x.opts), out = [], m = M();
     notMongos('mt.profile()');
     var dbsList = x.d ? [x.d] : dbsOf(dbNames(x.opts));
-    cmdLine(o, (x.d ? "db.getSiblingDB('" + x.d.getName() + "')" : 'every db') + ': db.getProfilingStatus(); system.profile: $collStats, first / last ts', out);
+    cmdLine(o, (x.d ? "db.getSiblingDB(" + jsStr(x.d.getName()) + ")" : 'every db') + ': db.getProfilingStatus(); system.profile: $collStats, first / last ts', out);
     var rows = [], glob = null, l2 = [], short = [], skipped = [], g = profGuard(admin(), o);
     for (var i = 0; i < dbsList.length; i++) {
       var d = dbsList[i], name = d.getName();
@@ -4567,7 +4584,7 @@
     }
     var q = Object.keys(user).length ? { $and: [filter, user] } : filter;
     var sort = slowSort(o.sort);
-    cmdLine(o, "db.getSiblingDB('" + dn + "').system.profile.find(" + valText(user, true, o) + ').sort(' + valText(sort, true, o) + ')', out);
+    cmdLine(o, "db.getSiblingDB(" + jsStr(dn) + ").system.profile.find(" + valText(user, true, o) + ').sort(' + valText(sort, true, o) + ')', out);
     var st = profRead(d, o, profGuard(admin(), o)), stSkip = st.skip;
     if (stSkip) st = {};
     // 总数只在 {count: true} 时算（profile 集合调大了时 count 也是一次全表扫描）；平时多取一条，看还有没有更多
@@ -4869,7 +4886,7 @@
     var o = dbaOpts(x.opts, ['disk', 'reusable', 'pct', 'indexDisk', 'indexReusable']), out = [];
     if (!pressureGuard(o, out, 'frag', -1, null)) { emit(out); return; }   // 压力大时不执行
     var dn = d.getName();
-    cmdLine(o, "db.getSiblingDB('" + dn + "').getCollectionInfos(); each: aggregate([{$collStats: {storageStats: {}}}]) → wiredTiger['block-manager']", out);
+    cmdLine(o, "db.getSiblingDB(" + jsStr(dn) + ").getCollectionInfos(); each: aggregate([{$collStats: {storageStats: {}}}]) → wiredTiger['block-manager']", out);
     var rows = [], tData = 0, tIdx = 0, to = walkOpts(o), ks = collNames(d, o), go = walker(to, ks.length);
     for (var i = 0; i < ks.length && go(i); i++) {
       var name = ks[i];
@@ -4899,7 +4916,7 @@
     notMongos('mt.cache()');
     if (!pressureGuard(o, out, 'cache', -1, null)) { emit(out); return; }   // 压力大时不执行
     var dbsList = x.d ? [x.d] : dbsOf(dbNames(x.opts));
-    cmdLine(o, 'db.serverStatus().wiredTiger.cache; ' + (x.d ? "db.getSiblingDB('" + x.d.getName() + "')" : 'every db') +
+    cmdLine(o, 'db.serverStatus().wiredTiger.cache; ' + (x.d ? "db.getSiblingDB(" + jsStr(x.d.getName()) + ")" : 'every db') +
       ': each collection aggregate([{$collStats: {storageStats: {}}}]) → wiredTiger.cache', out);
     var wc = (runCmd(a, { serverStatus: 1 }).wiredTiger || {}).cache || {};
     var used = toNum(wc['bytes currently in the cache']) || 0, max = toNum(wc['maximum bytes configured']) || 0;
@@ -4964,7 +4981,7 @@
     if (!pressureGuard(o, out, 'ttl', -1, null)) { emit(out); return; }   // 压力大时不执行
     var a = admin(), inj = Array.isArray(o._ttl), iv = o.interval == null ? 0 : inj ? toNum(o.interval) || 0 : sampleIv(o);
     var dbsList = inj ? [] : x.d ? [x.d] : dbsOf(dbNames(x.opts));
-    cmdLine(o, (x.d ? "db.getSiblingDB('" + x.d.getName() + "')" : 'every db') +
+    cmdLine(o, (x.d ? "db.getSiblingDB(" + jsStr(x.d.getName()) + ")" : 'every db') +
       ': getCollectionInfos() + each getIndexes() → expireAfterSeconds' + (o.detail === true ? '; each TTL index: explain, then the oldest document through it' : '') +
       '; getParameter ttlMonitor*; serverStatus().metrics.ttl' + (iv > 0 ? m.engSampled(iv) : ''), out);
     var p = inj ? o._ttlParams || {} : attempt(rawCmd, a, { getParameter: 1, ttlMonitorEnabled: 1, ttlMonitorSleepSecs: 1 }) || {};
@@ -5156,7 +5173,7 @@
     if (!pressureGuard(o, out, 'unusedIdx', -1, null)) { emit(out); return; }   // 压力大时不执行
     var dbsList = userDbs(x);
     var days = o.days == null ? 7 : toNum(o.days) || 0;
-    cmdLine(o, (x.d ? "db.getSiblingDB('" + x.d.getName() + "')" : 'every user db') +
+    cmdLine(o, (x.d ? "db.getSiblingDB(" + jsStr(x.d.getName()) + ")" : 'every user db') +
       ': each collection getIndexes() + aggregate([{$indexStats: {}}]) → accesses.ops = 0' + (days ? ', accesses.since ≥ ' + days + ' days ago' : ''), out);
     var st = attempt(rawCmd, admin(), { serverStatus: 1 }) || {}, h = helloDoc(admin()), m = M();
     headOut({ node: st.host || null, uptime: st.uptime != null ? durText(st.uptime) : null }, Object.assign({}, o, { cols: null, exclude: null }), out);
@@ -5188,7 +5205,7 @@
     var o = dbaOpts(x.opts, ['disk']), out = [];
     if (!pressureGuard(o, out, 'dupIdx', -1, null)) { emit(out); return; }   // 压力大时不执行
     var dbsList = userDbs(x);
-    cmdLine(o, (x.d ? "db.getSiblingDB('" + x.d.getName() + "')" : 'every user db') +
+    cmdLine(o, (x.d ? "db.getSiblingDB(" + jsStr(x.d.getName()) + ")" : 'every user db') +
       ': each collection getIndexes() → key is a prefix of another index', out);
     var to = walkOpts(o), rows = dupList(dbsList, to);
     rowsOut(pluck(rows, 'row'), o, out);
@@ -5685,7 +5702,7 @@
     // 默认只取计划（queryPlanner），不执行查询；{analyze: true} 才真的执行一遍拿统计（executionStats）
     var verb = o.analyze === true ? 'executionStats' : 'queryPlanner', ex;
     if (ec) {
-      cmdLine(o, "db.getSiblingDB('" + ec.db + "').runCommand({explain: " + valText(ec.cmd, true, o) + ", verbosity: '" + verb + "'})", out);
+      cmdLine(o, "db.getSiblingDB(" + jsStr(ec.db) + ").runCommand({explain: " + valText(ec.cmd, true, o) + ", verbosity: '" + verb + "'})", out);
       if (ec.dropped.length) out.push(m.exDropped(ec.dropped));
       ex = runCmd(curDb().getSiblingDB(ec.db), { explain: ec.cmd, verbosity: verb }, o);
     } else ex = unwrap(x);   // 已经是 explain 的结果，不发请求
@@ -5705,7 +5722,7 @@
       headOut(rec, Object.assign({}, o, { cols: null, exclude: null }), out);
       out.push('');
     }
-    cmdLine(o, "db.getSiblingDB('" + ec.db + "').runCommand({explain: " + valText(ec.cmd, true, o) + ", verbosity: '" + verb + "'})", out);
+    cmdLine(o, "db.getSiblingDB(" + jsStr(ec.db) + ").runCommand({explain: " + valText(ec.cmd, true, o) + ", verbosity: '" + verb + "'})", out);
     if (ec.dropped.length) out.push(m.exDropped(ec.dropped));
     showPlan(runCmd(curDb().getSiblingDB(ec.db), { explain: ec.cmd, verbosity: verb }, o), o, out, rec);
   }
@@ -5818,11 +5835,11 @@
     // 写操作默认给只看计划的 explain，原语句注释掉：免得整段复制时把 delete / update 也执行了
     if (q.write && !o.raw) {
       out.push(m.writeExplain);
-      out.push('db.getSiblingDB(' + jsStr(ec.db) + ").runCommand({explain: " + jsLit(ec.cmd) + ", verbosity: 'queryPlanner'})");
-      for (var qi = 0; qi < q.lines.length; qi++) out.push('// ' + q.lines[qi]);
+      out.push(escCtl('db.getSiblingDB(' + jsStr(ec.db) + ").runCommand({explain: " + jsLit(ec.cmd) + ", verbosity: 'queryPlanner'})"));
+      for (var qi = 0; qi < q.lines.length; qi++) out.push('// ' + escCtl(q.lines[qi]));
     } else {
       if (q.write) out.push(m.writeWarn);
-      Array.prototype.push.apply(out, q.lines);
+      for (var qj = 0; qj < q.lines.length; qj++) out.push(escCtl(q.lines[qj]));   // 字符串已经是 JS 字面量；正则的原文没转义
     }
     emit(out);
   }
@@ -6012,7 +6029,7 @@
     if (sev != null && !(String(sev).charAt(0).toUpperCase() in SEV_RANK)) fail(M().badSev);
     var maxRank = sev != null ? SEV_RANK[String(sev).charAt(0).toUpperCase()] : null;
     var which = o.startup ? 'startupWarnings' : 'global';
-    cmdLine(o, "db.adminCommand({getLog: '" + which + "'})", out);
+    cmdLine(o, "db.adminCommand({getLog: " + jsStr(which) + "})", out);
     var lines = runCmd(admin(), { getLog: which }).log || [];
     var re = grep == null || grep === '' ? null : isRegExp(grep) ? grep : null;
     var needle = re || grep == null ? null : String(grep).toLowerCase();
@@ -7500,7 +7517,7 @@
     var sampled = iv > 0 && canSleep;
     // quick：只看整台（serverStatus 取两次），不逐个集合探；集合很多或者出事时用
     var quick = !!o.quick, dbsList = quick ? [] : userDbs(x);
-    cmdLine(o, 'db.serverStatus().opLatencies' + (quick ? '' : '; ' + (x.d ? "db.getSiblingDB('" + x.d.getName() + "')" : 'every user db') +
+    cmdLine(o, 'db.serverStatus().opLatencies' + (quick ? '' : '; ' + (x.d ? "db.getSiblingDB(" + jsStr(x.d.getName()) + ")" : 'every user db') +
       ': each collection aggregate([{$collStats: {latencyStats: {}}}])') + (sampled ? m.latSampled(iv) : m.latTotals), out);
     // 自己的探测也会被算进去：采样模式下，第一次每个集合连着探两次、serverStatus 也连着取两次，
     // 两次之差就是一次探测的次数和延迟，第二次采样时把它减掉（$collStats 算读，serverStatus 算命令）
@@ -7653,7 +7670,7 @@
     if (!pressureGuard(o, out, 'desc', -1, null)) { emit(out); return; }   // 压力大时不执行
     var n = o.sample == null ? 1000 : Math.max(1, toNum(o.sample) || 1000);
     var sp = sampleStage(d, cn, function () { return n; }, o), info = sp.info, op = sp.op, cs = sp.cs, first = sp.first, stage = sp.stage;
-    cmdLine(o, "db.getSiblingDB('" + d.getName() + "').getCollection('" + cn + "').aggregate([" + valText(stage, true, o) + "]); getCollectionInfos; getIndexes", out);
+    cmdLine(o, "db.getSiblingDB(" + jsStr(d.getName()) + ").getCollection(" + jsStr(cn) + ").aggregate([" + valText(stage, true, o) + "]); getCollectionInfos; getIndexes", out);
     // 一条条读，累计的大小到了 maxBytes（默认 64 MB）就停：文档很大时 1000 条可能就是几个 GB，
     // 要从服务器读出来、经网络传回、放在 shell 的内存里。服务端一批最多 16 MB，所以实际最多多读一批
     var docs = [], bytes = 0, cap = o.maxBytes == null ? 64 * 1048576 : toNum(o.maxBytes) || 0, capped = false, ms = maxT(o), cur;
@@ -7766,7 +7783,7 @@
       return n;
     }, o);
     var srv = verAtLeast(srvVer(), 4, 4), pipe = [sp.stage].concat(srv ? [{ $project: { _id: 1, size: { $bsonSize: '$$ROOT' } } }] : []);
-    cmdLine(o, "db.getSiblingDB('" + d.getName() + "').getCollection('" + cn + "').aggregate([" + valText(sp.stage, true, o) + (srv ? ", {$project: {_id: 1, size: {$bsonSize: '$$ROOT'}}}" : '') + '])' + (srv ? '' : m.bd.shellSize), out);
+    cmdLine(o, "db.getSiblingDB(" + jsStr(d.getName()) + ").getCollection(" + jsStr(cn) + ").aggregate([" + valText(sp.stage, true, o) + (srv ? ", {$project: {_id: 1, size: {$bsonSize: '$$ROOT'}}}" : '') + '])' + (srv ? '' : m.bd.shellSize), out);
     // 自己发 aggregate / getMore：一批的条数要小（老 shell 和 mongosh 的 aggregate 选项写法不一样），停下时关掉游标
     var got = [], bytes = 0, capped = false, name = sp.first ? '$limit' : '$sample', bs = srv ? 10 : 2, r, id = 0;
     var take = function (batch) {
@@ -7848,7 +7865,7 @@
       if (!/planCacheStats|Unrecognized pipeline stage/i.test(String(e.message))) throw e;
     }
     if (stats) {
-      cmdLine(o, "db.getSiblingDB('" + d.getName() + "').getCollection('" + cn + "').aggregate([{$planCacheStats: {}}])", out);
+      cmdLine(o, "db.getSiblingDB(" + jsStr(d.getName()) + ").getCollection(" + jsStr(cn) + ").aggregate([{$planCacheStats: {}}])", out);
       for (var j = 0; j < stats.length; j++) {
         var x = stats[j];
         var plan = isDoc(x.cachedPlan) && typeof x.cachedPlan.stage === 'string' ? planSummaryOf(x.cachedPlan) : m.sbePlan;
@@ -7859,7 +7876,7 @@
         });
       }
     } else {
-      cmdLine(o, "db.getSiblingDB('" + d.getName() + "').runCommand({planCacheListQueryShapes: '" + cn + "'}); each: planCacheListPlans", out);
+      cmdLine(o, "db.getSiblingDB(" + jsStr(d.getName()) + ").runCommand({planCacheListQueryShapes: " + jsStr(cn) + "}); each: planCacheListPlans", out);
       for (var ks = (runCmd(d, { planCacheListQueryShapes: cn }, o).shapes || []), k2 = 0; k2 < ks.length; k2++) {
         var sh = ks[k2];
         var pl = tryCmd(d, { planCacheListPlans: cn, query: sh.query, sort: sh.sort, projection: sh.projection }, o) || {};

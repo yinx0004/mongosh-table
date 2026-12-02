@@ -182,6 +182,9 @@ mt.csv(db.orders.find({status: 'PAID'}), 'orderNo,customer.name,amount')
 
 - Same arguments as `t()`: columns, `exclude`, `limit` and `tz` all work. Cursors stop at `limit` rows; arrays are printed in full.
 - Values with commas, quotes or line breaks are quoted by CSV rules; there are no colors or footer, so you can paste the output straight into Excel.
+- Of the control characters only TAB and line breaks are kept (quoted by CSV rules); the rest (ESC...) are written as `\xNN`, so the terminal never runs them.
+- Formula injection mitigation: a string (value or header) that starts with `=` `+` `-` `@` (also after leading spaces, and the full-width `＝＋－＠`), or with a TAB, carriage return or line feed, gets a leading `'` so a spreadsheet does not run it as a formula. Numbers, dates and other non-string values are left alone. This is a mitigation, not a guarantee for every spreadsheet program or for files saved and opened again.
+- So CSV is not a lossless export: a value with a leading `'` or an escape differs from the original string (strings such as `-5` or `+86 138...` become `'-5`, `'+86 138...`); use `mongoexport` for the raw data.
 - `NULL`, empty strings and `(missing)` follow the same conventions as tables.
 
 ```
@@ -267,6 +270,7 @@ The source, tests and data are in [yinx0004/dba-command-finder](https://github.c
 | Empty string `""` | blank (same as MySQL) |
 | **Field missing from the document** | **`(missing)`**, dimmed in a terminal; `(无字段)` in Chinese |
 | Newline / tab inside a string | `\n` / `\t` |
+| Other control characters (ESC, BEL...), in field names too | escapes such as `\x1b`, `\x07`; the terminal never runs them |
 
 ```
 +-----+---------+--------+-----------+-----------+

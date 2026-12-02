@@ -2298,6 +2298,17 @@ run('mt.bigdocs', function () {
 }, ['ok cmd', 'ok head', 'ok dist', 'ok top', 'ok minKB', 'ok byCap', 'ok capped', 'ok missing', 'ok biased', 'ok not biased']);
 run('mt.desc missing', function () { mt.desc('nope_no_such'); }, ['mongotab: 集合 test.nope_no_such 不存在']);
 dsc.dropDatabase();
+// 输出安全（#135）：showCmd 里的名字是 JS 字面量，复制出去求值得到的正是原来的名字；数据里的控制字符写成转义
+run('showCmd: names as JS literals, control chars escaped', function () {
+  var nm = "q'u\"o\\te\x1bx";
+  tdb.getCollection(nm).insertOne({ a: 1 });
+  var out = capOut(function () { mt.idx('mtest.' + nm); });
+  var lit = /getCollection\(('(?:[^'\\]|\\.)*')\)/.exec(out);
+  print(out.indexOf('\x1b') < 0 && lit && eval(lit[1]) === nm ? 'ok literal' : JSON.stringify(out));
+  tdb.getCollection(nm).drop();
+  var ex = capOut(function () { mt.explainLog({ find: 'orders', filter: { remark: 'x\x1b[2J' } }, { db: 'mtest' }); });
+  print(ex.indexOf('\x1b') < 0 && ex.indexOf('x\\u001b[2J') >= 0 ? 'ok cmd line' : JSON.stringify(ex));
+}, ['ok literal', 'ok cmd line']);
 run('reload', function () { load('mongotab.js'); t([{ ok: 1 }]); }, ['MongoTab ' + mt.version, '| ok |']);
 
 finish();

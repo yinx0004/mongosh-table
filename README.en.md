@@ -159,6 +159,7 @@ MongoTab is meant for production servers in trouble, so the commands themselves 
 - **Pressure guard**: before an L3 / L4 path runs, `serverStatus` is checked for cache, dirty cache, read/write tickets, lock queue and connections. On a CRIT, or when the pressure cannot be seen, commands that can degrade do, the rest do not run, and the header says so; `{ignorePressure: true}` runs them anyway. See [Pressure guard](docs/en/commands.md#pressure-guard).
 - **Bounded**: commands that need a read ticket and `$currentOp` carry `maxTimeMS` (10 seconds by default); per-collection commands stop at 1000 collections or 30 seconds by default, and when open files get close to 80% of the limit.
 - **Writes do not queue**: before 4.4 the `profile` command takes a database lock, so it is only read when no operation holds a write lock on that database.
+- **Safe output**: control characters in the data (ESC..., in field names too) are shown as escapes and never reach the terminal; database and collection names in the shown command are proper JS literals; in CSV, strings a spreadsheet could take as a formula get a leading `'` (see [CSV export](docs/en/usage.md#csv-export-mtcsv)).
 - **Privileges**: monitoring privileges such as the `clusterMonitor` role; without them a command prints a one-line explanation instead of throwing.
 
 ## Compatibility
