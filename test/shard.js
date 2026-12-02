@@ -45,13 +45,26 @@ run('mt.shards skew', function () {
   print(/\| shop\.events +\| \{_id: hashed\} +\| true +\|/.test(out) && /\| noBalance \|/.test(out) ? 'noBalance column' : out);
   print(/(^|\n) *balancer: off\n/.test(out) && /(^|\n) *inRound: false\n/.test(out) ? 'balancer state' : out);
 }, ['chunks skew', 'size skew', 'skew notes', 'noBalance column', 'balancer state']);
-// 压力保护：mongos 上没有缓存和票据，写在 unknown 里（锁队列 8.0 起有 mongos 自己的）；只看一个库（L2）的不拦
+// 压力保护：mongos 上没有缓存和票据（8.0 之前也没有锁队列），这些不适用，写在 scope 里，不算 unknown；只看一个库（L2）的不拦
+var mongosScope = function () {
+  var v = db.version().split('.').map(Number);
+  return '只看了这个 mongos 自己，没看各分片，而这个命令会经 mongos 发到各分片；mongos 上没有 cacheUsed、cacheDirty、tickets' + (v[0] >= 8 ? '' : '、queue（queue 8.0 起才有）') + '，这几项不适用\n';
+};
 run('mt.shards pressure guard', function () {
   var out = capOut(function () { mt.shards({ thresholds: { conns: [0, 0] } }); });
-  print(/^pressureGuard: conns \d+ \/ \d+ \([\d.]+%\)（CRIT ≥ 0%）\n/.test(out) && /\n +executed: 没有执行\n +unknown: cacheUsed、cacheDirty、tickets(、queue)?（拿不到，没算）\n +scope: 看的只是这个 mongos 自己（连接数，8\.0 起还有它的锁队列），不代表各分片的压力/.test(out) && !/listShards/.test(out) ? 'stopped on mongos' : out);
+  print(/^pressureGuard: conns \d+ \/ \d+ \([\d.]+%\)（CRIT ≥ 0%）\n/.test(out) && /\n +executed: 没有执行\n/.test(out) && !/unknown: /.test(out) &&
+    out.indexOf('scope: ' + mongosScope()) > 0 && !/listShards/.test(out) ? 'stopped on mongos' : out);
   out = capOut(function () { mt.shards('crm', { thresholds: { conns: [0, 0] }, showCmd: false }); });
   print(!/pressureGuard/.test(out) ? 'one db unguarded' : out);
 }, ['stopped on mongos', 'one db unguarded']);
+// 健康的 mongos 上放行也写明只看了这个 mongos（各分片没看）；mt.conns() 看的就是这个 mongos，不写
+run('mongos: pressure scope when allowed', function () {
+  var out = capOut(function () { mt.colls('shop', { showCmd: false }); });
+  print(/^pressureGuard: 没到 CRIT：(queue readers \d+, writers \d+、)?conns \d+ \/ \d+ \([\d.]+%\)\n/.test(out) && out.indexOf('scope: ' + mongosScope()) > 0 &&
+    !/unknown: /.test(out) && /orders/.test(out) ? 'colls scope' : out);
+  out = capOut(function () { mt.conns({ showCmd: false, limit: 1 }); });
+  print(!/pressureGuard/.test(out) ? 'conns quiet' : out);
+}, ['colls scope', 'conns quiet']);
 // mt.vars({group: 'timeouts'}) 在 mongos 上：分片连接池两行，关机是 mongos 的那个参数，没有选举一层
 run('mt.vars timeouts on mongos', function () {
   var out = capOut(function () { mt.vars({ group: 'timeouts', showCmd: false }); });
