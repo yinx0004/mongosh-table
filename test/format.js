@@ -78,6 +78,37 @@ run('lang en', function () { mt.config({ lang: 'en' }); t(docs, { cols: 'orderNo
   '| SO2     | (missing) |', '(showing the first 2 of 3 rows)'
 ]);
 run('missingText', function () { t(docs, { cols: 'orderNo,qty', missingText: '-' }); }, ['| SO2     |   - |']);
+// 输出安全（#135）：数据里的控制字符（ESC、BEL、OSC 52 写剪贴板、清屏）不会原样到终端，字段名、值、子表的键、
+// 提示里的参数、可复制的语句都一样；CSV 只留 \t \r \n，可能被当成公式的字符串前面加 '
+var ESC = '\x1b';
+function capture(fn) {
+  var lines = [], real = G.print;
+  G.print = function () { lines.push(Array.prototype.join.call(arguments, ' ')); };
+  try { fn(); } finally { G.print = real; }
+  return lines.join('\n');
+}
+run('control chars are shown, not sent', function () {
+  var evil = {}, sub = { set: 'x' };
+  evil['k' + ESC + ']52;c;QUJD\x07'] = 'v' + ESC + '[2J\x07';
+  sub['m' + ESC + '[31m'] = [{ a: 1 }, { a: 2 }];
+  var out = capture(function () {
+    t([evil], { color: false }); g(evil, { color: false }); t(sub, { color: false });
+    mt.help('x' + ESC + '[2J');
+    mt.logQuery({ find: 'orders', filter: { name: new RegExp('a' + ESC + 'b'), app: 'y' + ESC + '[2J' }, $db: 'mtest' }, { color: false });
+  });
+  print(out.indexOf(ESC) < 0 ? 'ok no raw ESC' : JSON.stringify(out));
+  print(out.indexOf('k\\x1b]52;c;QUJD\\x07') >= 0 && out.indexOf('v\\x1b[2J\\x07') >= 0 && out.indexOf('── m\\x1b[31m (2) ──') >= 0 ? 'ok names and values' : out);
+  print(out.indexOf('x\\x1b[2J') >= 0 ? 'ok template args' : out);
+  print(/\/a\\x1bb\//.test(out) && out.indexOf("'y\\u001b[2J'") >= 0 ? 'ok copyable statement' : out);
+}, ['ok no raw ESC', 'ok names and values', 'ok template args', 'ok copyable statement']);
+run('csv: control chars and formula injection', function () {
+  var row = { a: '=1+1', b: ' =1+1', c: '\t=1', d: '＝1', e: '"=1"', f: -5, g: '-5', h: 'ok', i: 'x' + ESC + '[2J', j: 'line1\nline2', k: '@SUM(A1)', l: '+86 138' };
+  row['=cmd'] = 1;
+  var out = capture(function () { mt.csv([row]); });
+  print(out.indexOf(ESC) < 0 ? 'ok no raw ESC' : JSON.stringify(out));
+  print(out.indexOf("a,b,c,d,e,f,g,h,i,j,k,l,'=cmd") >= 0 ? 'ok header' : out);
+  print(out.indexOf("'=1+1,' =1+1,'\t=1,'＝1,\"\"\"=1\"\"\",-5,'-5,ok,x\\x1b[2J,\"line1\nline2\",'@SUM(A1),'+86 138,1") >= 0 ? 'ok values' : JSON.stringify(out));
+}, ['ok no raw ESC', 'ok header', 'ok values']);
 run('help', function () { mt.help(); }, ['mt.csv(x, ...)']);
 
 finish();
