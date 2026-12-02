@@ -52,7 +52,7 @@ mongosh "mongodb://user@host:27017/admin" /path/to/mongotab.js --shell
 load('/path/to/mongotab.js')
 ```
 
-In production, prefer a fixed version: replace `latest/download` in the link with a version such as `download/v1.0.0`; each release page lists the SHA-256. For a jump host without internet access, Windows paths, the legacy `mongo` shell and MongoDB 4.0, see [Installation and loading](docs/en/install.md).
+In production, prefer a fixed version: replace `latest/download` in the link with a version such as `download/v1.0.1`; each release page lists the SHA-256. For a jump host without internet access, Windows paths, the legacy `mongo` shell and MongoDB 4.0, see [Installation and loading](docs/en/install.md).
 
 ## Quick reference
 
