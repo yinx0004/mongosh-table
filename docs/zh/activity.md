@@ -119,7 +119,7 @@ CRIT 1，WARN 6，OK 13，INFO 2 （逐个集合的检查：3/3 个集合）
 - 分组时 quick 或压力保护跳过的四项写成 SKIP，`value` 写原因；`{group: false}` 是原来的平铺表，不加 `domain` 列、不写各领域和下一步。
 - `advice` 列是建议或者进一步看的只读命令。会改东西的（解除 fsyncLock、打开 TTL 线程、改 profiler 级别、调大 oplog、compact）都先写了前提，比如 fsyncLock 可能是备份在用，要先确认；MongoTab 自己从不执行它们。
 - 逐个集合的四项（TTL 超期、冗余索引、没被用过的索引、可回收空间）共用一次遍历：每个库一次 `listCollections`，每个集合一次 `getIndexes`、一次 `$collStats`；运行满 7 天才查 `$indexStats`；每个 TTL 索引再查一次最老的文档。
-- 默认最多查 1000 个集合（`maxColls`）、30 秒（`budgetMs`），可以用 `mt.config()` 改；打开的文件和连接快到上限的 80% 也会停（这一条不能关）。按库名、集合名的顺序，到了就停下。没查到的集合不能算没问题：这几项没发现问题时是 UNKNOWN，value 写“只查了前 1000/15000 个集合（maxColls 1000）”；有发现时照常 WARN 并附上这句。最后一行写实际查了几个集合。
+- 默认最多查 1000 个集合（`maxColls`）、30 秒（`budgetMs`），可以用 `mt.config()` 改；打开的文件和连接快到上限的 80% 也会停（这一条不能关）。按库名、集合名的顺序，到了就停下。没查到的集合不能算没问题：这几项没发现问题时是 UNKNOWN，value 写“只查了前 1000/15000 个集合（maxColls 1000）”；有发现时照常 WARN 并附上这句。最后一行写实际查了几个集合。列集合时就用完了 `budgetMs` 时，这几项同样是 UNKNOWN，写明哪些库没列全，集合总数写成 `M+`。
 - 缓存使用率、缓存脏数据、读写并发票据、等锁队列、连接数里有 CRIT 时，服务器已经很吃力，默认跳过逐个集合的检查，最后一行写明原因；`{ignorePressure: true}` 照样做（见[压力保护](commands.md#压力保护)）。这几项在 `serverStatus` 里没有时是 UNKNOWN，不按 0 算 OK（存储引擎不是 WiredTiger 时缓存、票据是 SKIP）；适用的几项全是 UNKNOWN 时看不出压力，和 CRIT 一样跳过逐个集合的检查。
 - 4.4 之前 profiler 这一项是 SKIP：`profile` 命令要拿库锁，库上有没提交的事务或长写入时会让写入排队（见 [mt.profile()](queries.md#mtprofileprofiler-设置)），`mt.check()` 出事时也要能放心跑，所以不查，用 `mt.profile()` 单独看。
 - 读 oplog、列库、profile 和逐个集合的检查要用读票据，都带 `maxTimeMS`。有一条超时，后面的多半也一样：不再一条条等，直接标 UNKNOWN，value 写“没查：前面的 find local.oplog.rs 已经超过 maxTimeMS（10000 ms）”。读票据用完时 `mt.check()` 大约一个 `maxTimeMS` 就结束，不用票据的几项（成员、延迟、缓存、票据、连接数、长操作等）照常出结果。

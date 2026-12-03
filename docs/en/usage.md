@@ -217,7 +217,7 @@ Every option can be passed to a single call (`t(x, {maxCol: 80})`) or set as the
 | `showCmd` | `true` | DBA commands print the native command first |
 | `maxTimeMS` | `10000` | time limit in ms for each command that needs a read ticket (listing databases, collections and indexes, oplog reads, per-collection stats, sampling...) and for `$currentOp`; `0` = none; see "Production safeguards" in [For DBAs](commands.md) |
 | `maxColls` | `1000` | how many collections the per-collection commands (`mt.cache()`, `mt.unusedIdx()`...) look at; `0` = all |
-| `budgetMs` | `30000` | how long the per-collection commands may take, in ms; `0` = no limit; also covers reading `$currentOp` results in `mt.conns()` (a soft budget, checked between batches) |
+| `budgetMs` | `30000` | how long the per-collection commands may take, in ms, counted from when they start listing collections (the listing counts too); `0` = no limit; also covers reading `$currentOp` results in `mt.conns()` (a soft budget, checked between batches) |
 | `enumLimit` | `10000` | at this many current connections `mt.conns()` does not enumerate them; `{all: true}` does anyway; a positive integer |
 | `checkThresholds` | `null` | `mt.check()` thresholds, e.g. `{lag: [30, 300]}`, merged by key; see [mt.check()](activity.md#mtcheck-health-check) |
 
