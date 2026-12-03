@@ -1337,7 +1337,8 @@ run('mt.hot history', function () {
   for (var j = 0; j < 20; j++) hd.c.updateOne({ _id: 3 }, { $inc: { n: 1 } });
   hd.c.updateOne({ _id: 1 }, { $inc: { n: 1 } });
   var out = capOut(function () { mt.hot(hn, { history: true, interval: 0 }); });
-  print(/; local\.oplog\.rs\.find\(\{ts: \{\$gte: now - 30s\}\}\)\.limit\(50000\)/.test(out) && out.indexOf('── 最近 30 秒 oplog 里被更新得最多的文档 ──') >= 0 ? 'ok title' : out);
+  var hc = V44 ? '; local.oplog.rs.find({ts: {$gte: now - 30s}}).limit(50000)' : '; local.oplog.rs.find().sort({$natural: -1})（从新往旧读到 now - 30s 为止，最多 50000 条）';
+  print(out.indexOf(hc) >= 0 && out.indexOf('── 最近 30 秒 oplog 里被更新得最多的文档 ──') >= 0 ? 'ok title' : out);
   print(/\n +events: 21\n/.test(out) && /\n +documents: 2\n/.test(out) && /\n +maxPerDoc: 20\n/.test(out) && /\n +top1%: 95\.2\n/.test(out) ? 'ok head' : out);
   print(new RegExp('\\| ' + hn + '\\.c \\| 3 +\\| +20 \\| +95\\.2 \\|').test(out) && new RegExp('\\| ' + hn + '\\.c \\| 1 +\\| +1 \\| +4\\.8 \\|').test(out) ? 'ok rows' : out);
   print(out.indexOf('注意：读 oplog 在主节点上也有开销') >= 0 && out.indexOf('写入都很快时很难碰上，下面看最近一段时间的 oplog') >= 0 ? 'ok notes' : out);
@@ -1361,7 +1362,8 @@ run('mt.hot history injected', function () {
     c(5, { applyOps: [u('A'), u('B')], prepare: true }),                                                  // 没看到提交
     Object.assign(c(6, { applyOps: [u('A'), u('B')] }), { multiOpType: 1 }),                              // 8.0 的批量写入，不是事务
     x({ op: 'u', ns: 'shop.inv', o2: {}, o: {} })];                                                       // 看不出是哪个文档
-  var hh = function (opt) { return capOut(function () { mt.hot('shop', Object.assign({ history: true, interval: 0, showCmd: false, _ops: [], _oplog: log, _now: now }, opt)); }); };
+  // _tail: false 正着读（4.4 起），true 从新往旧读（3.6～4.2）
+  var hh = function (opt) { return capOut(function () { mt.hot('shop', Object.assign({ history: true, interval: 0, showCmd: false, _ops: [], _oplog: log, _now: now, _tail: false }, opt)); }); };
   var out = hh({});
   print(/\n +seconds: 30\n *oplogEntries: 19\n +events: 10\n +events\/s: 0\.33\n +documents: 2\n +top1%: 70\n/.test(out) && /\n +maxPerDoc: 7\n/.test(out) ? 'ok head' : out);
   print(/\| shop\.inv \| A +\| +7 \| +70 \| +0\.23 \|/.test(out) && /\| shop\.inv \| B +\| +3 \| +30 \| +0\.1 \|/.test(out) && !/\| other\.c /.test(out) ? 'ok rows' : out);
@@ -1372,7 +1374,32 @@ run('mt.hot history injected', function () {
   var ev = hh({ maxEvents: 3 }), en = hh({ maxEntries: 2 });
   print(/\n +events: 3\n/.test(ev) && ev.indexOf('注意：写入数到了 maxEvents（3）就停了') >= 0 ? 'ok maxEvents' : ev);
   print(/\n *oplogEntries: 2\n +events: 2\n/.test(en) && en.indexOf('注意：读到 maxEntries（2 条）就停了，只覆盖了') >= 0 ? 'ok maxEntries' : en);
-}, ['ok head', 'ok rows', 'ok txn notes', 'ok write', 'ok maxEvents', 'ok maxEntries']);
+  // 从新往旧读：没超过上限时和正着读一样；超过时留下最新的 2 条（8.0 的批量写入和看不出文档的那条），覆盖从它们到现在
+  var ta = hh({ _tail: true }), tc = hh({ _tail: true, maxEntries: 2 });
+  print(/\n +seconds: 30\n *oplogEntries: 19\n +events: 10\n/.test(ta) && ta.indexOf('注意') === out.indexOf('注意') ? 'ok tail same' : ta);
+  print(/\n +seconds: 20\n *oplogEntries: 2\n +events: 2\n/.test(tc) && tc.indexOf('注意：区间里超过 maxEntries（2 条），只统计了最新的 2 条，覆盖最近 20s') >= 0 &&
+    tc.indexOf('就停了') < 0 ? 'ok tail newest' : tc);
+}, ['ok head', 'ok rows', 'ok txn notes', 'ok write', 'ok maxEvents', 'ok maxEntries', 'ok tail same', 'ok tail newest']);
+// 从新往旧读 oplog（3.6～4.2 的默认，_tail 在每个版本上都测）：投影生效，不把大文档传回来；读到上限时留下最新的；游标关掉
+// 也确认服务端的行为：3.6～4.2 上带 oplogReplay 的 find 不按投影返回，4.4 起正常
+run('mt.hot history newest first', function () {
+  var hn = 'mthtail' + Math.floor(Math.random() * 1e6), hd = db.getSiblingDB(hn), big = new Array(1024 * 1024 + 1).join('y');
+  for (var i = 0; i < 8; i++) hd.c.insertOne({ _id: i, b: big });   // oplog 里 8 MB
+  for (var j = 0; j < 20; j++) hd.c.updateOne({ _id: 3 }, { $inc: { n: 1 } });
+  var num = function (v) { return typeof v === 'number' ? v : v && typeof v.toNumber === 'function' ? v.toNumber() : Number(v); };   // NumberLong / Long
+  var sent = function (f) { var b0 = num(db.serverStatus().network.bytesOut), r = f(); return [r, num(db.serverStatus().network.bytesOut) - b0]; };
+  var oc = function () { return String(db.serverStatus().metrics.cursor.open.total); }, c0 = oc();
+  var t = sent(function () { return capOut(function () { mt.hot(hn, { history: true, interval: 0, _tail: true }); }); }), out = t[0];
+  print(out.indexOf('local.oplog.rs.find().sort({$natural: -1})（从新往旧读到 now - 30s 为止，最多 50000 条）') >= 0 ? 'ok cmd' : out);
+  print(/\n +events: 20\n/.test(out) && new RegExp('\\| ' + hn + '\\.c \\| 3 +\\| +20 \\|').test(out) ? 'ok counts' : out);
+  print(t[1] < 4 * 1048576 ? 'ok projected' : 'sent ' + t[1] + ' bytes');
+  var cut = capOut(function () { mt.hot(hn, { history: true, interval: 0, _tail: true, maxEntries: 5, showCmd: false }); });
+  print(/\n *oplogEntries: 5\n/.test(cut) && cut.indexOf('注意：区间里超过 maxEntries（5 条），只统计了最新的 5 条') >= 0 ? 'ok newest' : cut);
+  print(oc() === c0 ? 'ok cursor closed' : 'open cursors ' + c0 + ' -> ' + oc());
+  var fw = sent(function () { return capOut(function () { mt.hot(hn, { history: true, interval: 0, _tail: false, showCmd: false }); }); });
+  print(/\n +events: 20\n/.test(fw[0]) && (V44 ? fw[1] < 4 * 1048576 : fw[1] > 8 * 1048576) ? 'ok forward' : 'forward sent ' + fw[1] + ' bytes, V44 ' + V44);
+  hd.dropDatabase();
+}, ['ok cmd', 'ok counts', 'ok projected', 'ok newest', 'ok cursor closed', 'ok forward']);
 // mt.bigops：profiler / 慢日志里返回多的读（真实的，库名带随机数），各种情况用 _recs / _oplog 直接给记录；写的部分 4.4 起
 run('mt.bigops profile', function () {
   var bn = 'mtbg' + Math.floor(Math.random() * 1000), bd = db.getSiblingDB(bn), big = new Array(200 * 1024 + 1).join('x');

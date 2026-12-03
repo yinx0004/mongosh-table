@@ -12,7 +12,7 @@ bash test/bench/oplog.sh mongo:8.0.4 mongo:8.0.4 bench-out/oplog-8.0.4 3072
 ## Conclusions
 
 - **`mt.elections({history: true, hours: 0})`**: scanning 3 GB (about 200,000 entries) takes 1.2 to 10 s, and runs on the same server can differ several times over (cold or warm cache). With the default `maxTimeMS` (10 s), the first run on 8.0.4 timed out: as designed, it lists nothing, says why, and the cursor is closed. No change to the implementation: `hours` defaults to 24, the whole oplog is scanned only with an explicit `hours: 0`, and the help already marks that as L4.
-- **On 3.6 to 4.2 the projection of `mt.hot({history: true})` has no effect**: to jump to the start, the find carries `oplogReplay: true`, and on these versions the server then **ignores the projection** and returns every oplog entry whole. With sixty 10 MB documents in the range, the client's peak memory on 4.0 went from 41 MB to 915 MB (legacy `mongo`) and from 537 MB to 2034 MB (mongosh 1.8.0); on 8.0.4 the same data added 37 MB. This needs fixing; see the last section.
+- **On 3.6 to 4.2 the projection of `mt.hot({history: true})` has no effect**: to jump to the start, the find carries `oplogReplay: true`, and on these versions the server then **ignores the projection** and returns every oplog entry whole. With sixty 10 MB documents in the range, the client's peak memory on 4.0 went from 41 MB to 915 MB (legacy `mongo`) and from 537 MB to 2034 MB (mongosh 1.8.0); on 8.0.4 the same data added 37 MB. This is now fixed; see the last section.
 - **Cursors**: `metrics.cursor.open.total` was 0 before and after every run, including the one that timed out.
 
 ## Setup and method
@@ -62,7 +62,7 @@ The same oplog range with the same projection (only `ts`, `op`, `ns`, `o._id`, `
 
 From 4.4 the server ignores this flag and decides for itself whether to jump to the start; the projection applies as usual.
 
-## To fix: mt.hot({history: true}) on 3.6 to 4.2
+## The fix: mt.hot({history: true}) on 3.6 to 4.2
 
 Ways to read the latest 2502 entries on 4.0 (23,010 in the oplog):
 
@@ -72,4 +72,13 @@ Ways to read the latest 2502 entries on 4.0 (23,010 in the oplog):
 | find or aggregate without `oplogReplay` | 193 KB | 23,010 (the whole oplog) |
 | read newest first with `$natural: -1` and no filter, stop just before the start and close the cursor | 231 KB | 3000 (the range plus the last batch) |
 
-The last one applies the projection and scans only one extra batch on both 4.0 and 8.0.4, so `mt.hot({history: true})` on 3.6 to 4.2 will read this way. When it reaches `maxEntries`, what it keeps is the newest entries, and the covered time is then from the earliest one read to now. This goes in a separate PR. `mt.elections()` does not need it: its filter matches only small no-op entries.
+The last one applies the projection and scans only one extra batch on both 4.0 and 8.0.4, so `mt.hot({history: true})` on 3.6 to 4.2 now reads this way. When it reaches `maxEntries`, what it keeps is the newest entries, and the covered time is from the earliest one read to now. From 4.4 it still reads forward. `mt.elections()` does not need it: its filter matches only small no-op entries.
+
+After the change, the `mt.hot()` runs above repeated on 4.0 (the same sixty 10 MB documents and 16,500 updates):
+
+| Client | Client peak (before → after) | Run time | Entries scanned |
+|---|---|---|---|
+| legacy `mongo` 4.0 | 41 → 57 MB (was 915 MB) | 2957 ms (was 6311) | 18,001 (17,564 in the range plus the last batch) |
+| mongosh 1.8.0 | 540 → 682 MB (was 2034 MB) | 3423 ms (was 6946) | 18,001 |
+
+compat.js `mt.hot history newest first` runs this read on every version: with eight 1 MB documents in the range, the bytes the server sends (the increase in `network.bytesOut`) must stay under 4 MB, a cut keeps the newest entries, and the cursor is closed. It also checks that a forward read with `oplogReplay` sends more than 8 MB on 3.6 to 4.2 and under 4 MB from 4.4.
