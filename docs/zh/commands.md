@@ -146,6 +146,13 @@ mt.ps() — 正在执行的操作    MySQL: SHOW PROCESSLIST
     - `budgetMs` 只在两批结果之间检查，打断不了正在执行的命令；getMore 不能带 `maxTimeMS`（3.6～8.0.4 都报 BadValue）。
     - 只在版本不支持时（3.6 不认 `idleSessions`）退回 `currentOp` 命令，带上同样的过滤条件；超时、网络错误等不退回，不再把全部操作枚举一遍，直接报出来。
   - `mt.conns()` 要枚举所有连接（`$currentOp` 带空闲连接）。当前连接数到了 `enumLimit`（默认 10000），或者压力大时（和压力保护同样的五项、同样的 CRIT 阈值，默认路径也算），只显示表头、不枚举。`{all: true}` 只绕过连接数阈值，`{ignorePressure: true}` 只绕过压力保护。取结果超过 `budgetMs` 时停下并关掉游标。
+  - **超时管得到和管不到的**（[test/bench/bounds.sh](../../test/bench/bounds.sh)，3.6、4.0、4.4、8.0.4 实测）：
+    - `maxTimeMS` 只加在第一条命令上（find、aggregate、listCollections 等），getMore 不能带（报 BadValue）。find 的 `maxTimeMS` 也管它后面的 getMore：算的是服务端执行的时间，跨 getMore 累计，两次 getMore 之间的空闲不算。实测每条文档 100 ms、每批 2 条、`maxTimeMS: 1500` 的 find，读到第 10～14 条时 getMore 报 MaxTimeMSExpired；而每次 getMore 前等 1.5 秒、`maxTimeMS: 1000` 的快查询照样读完。
+    - 服务端只在可以中断的地方检查有没有超时，时间到了要等到下一个这样的地方才停，不是精确到毫秒。
+    - `listCollections` 和 `$currentOp` 的结果在第一条命令里就全部生成了，后面的 getMore 只是分批取：实测第一批之后新建的集合、新开的连接都不在结果里。所以它们在服务端的开销都在第一条命令上，`maxTimeMS` 管的就是这一段；两批之间检查 `budgetMs` 只能少传、少处理，省不下服务端已经做了的。
+    - `budgetMs` 是客户端的软预算：只在两条命令之间看，打断不了正在等回复的命令。一条命令在服务端最多执行多久由 `maxTimeMS` 管；不带 `maxTimeMS` 的（`serverStatus`、`replSetGetStatus`、`top`、`getLog` 这些不用读票据的状态命令）没有服务端的超时。
+    - MongoTab 只用 shell 现有的连接，不另开连接，不改 `socketTimeoutMS`、`serverSelectionTimeoutMS`、`readPreference`（`mt.concern()` 只读出来显示）。网络断了、节点卡住时 shell 等多久，看连接串和 shell 自己的设置。
+    - 所以**不承诺每个命令都在 `budgetMs` 内返回**：`budgetMs` 限的是逐个集合查的总时间，`maxTimeMS` 限的是每条命令在服务端执行的时间，两个都限不住网络上的等待和不带 `maxTimeMS` 的命令。
   - `mt.desc()` 在视图和时序集合上不做会全表扫描的 `$sample`，见 [mt.desc()](storage.md#mtdesc集合的字段结构)。
 - **采样两次的命令**（`mt.status()`、`mt.engine()`、`mt.qstats()`、`mt.cmdstats()`、`mt.top()`、`mt.hot()`、`mt.latency()`、`mt.flow()`）：两次之间连到了别的节点（切主后 shell 重连到新的主节点），或者 mongod 重启过（`uptime` 比第一次的加上中间过的时间少），计数器不能相减，这时改用第二次取到的启动以来累计值，开头写明原因，不会算出负数或者离谱的速率。逐集合的计数变小了（集合删掉重建过）时，这些集合不列出，表下写明。老的 mongo shell 在 mongod 重启后不会自动重连，这时直接报网络错误。
 - **大小分逻辑和磁盘**：列名里带 `logical` 的是未压缩的数据量（BSON 大小），带 `disk` 的是磁盘上实际占的（WiredTiger 压缩后），带 `cached` 的是在内存缓存里占的（解压后）。同一份数据三者可以差好几倍。
