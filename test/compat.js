@@ -775,17 +775,17 @@ run('mt.repl pipeline', function () {
   var rp = function (lag, src, s1, s2) { return capOut(function () { mt.repl({ showCmd: false, _status: st(lag, src), _samples: [s1, s2] }); }); };
   var slow = rp(5, 'p:27017', ss(0, 1000, 1000, 100), ss(1, 2000, 1200, 900));   // 拉了 1000、只回放 200，buffer 涨 800
   print(/\n +fetchedOps\/s: 1000\n/.test(slow) && /\n +appliedOps\/s: 200\n/.test(slow) && /\n +buffer: 900 ops, 527\.3 KB \/ 256\.0 MB \(0\.2%\)\n/.test(slow) &&
-    /\n +bufferGrowth\/s: 800\n/.test(slow) && !/majorityLagSecs/.test(slow) && slow.indexOf('注意：回放跟不上拉取：buffer 每秒多 800 条') >= 0 ? 'ok apply slow' : slow);
+    /\n +bufferGrowth\/s: 800\n/.test(slow) && !/majorityLagSecs/.test(slow) && slow.indexOf('注意：回放跟不上拉取：buffer 每秒多 800 条。瓶颈可能在这个节点的回放') >= 0 ? 'ok apply slow' : slow);
   var stall = rp(20, 'p:27017', ss(0, 1000, 1000, 5), ss(1, 1000, 1000, 5));
   print(stall.indexOf('注意：回放停住了：buffer 里有 5 条') >= 0 && stall.indexOf('拉取跟不上') < 0 ? 'ok stalled' : stall);
   var fetch = rp(30, 'p:27017', ss(0, 1000, 1000, 0), ss(1, 1100, 1100, 0));
-  print(fetch.indexOf('注意：这个节点落后 30s，buffer 却是空的：拉取跟不上，瓶颈在拉取这一侧（网络、同步源 p:27017 的负载）') >= 0 ? 'ok fetch slow' : fetch);
+  print(fetch.indexOf('注意：这个节点落后 30s，buffer 却是空的：拉取跟不上，瓶颈可能在拉取这一侧（网络、同步源 p:27017 的负载）') >= 0 ? 'ok fetch slow' : fetch);
   var nosrc = rp(0, '', ss(0, 1000, 1000, 0), ss(1, 1000, 1000, 0));
   print(nosrc.indexOf('注意：这个节点没有同步源') >= 0 ? 'ok no source' : nosrc);
 }, ['ok apply slow', 'ok stalled', 'ok fetch slow', 'ok no source']);
 // 延迟趋势和余量：_status / _status2 两次 rs.status()（隔 10 秒），_first 两次 oplog 最早一条，_members 给延迟成员的配置。
 // 这个节点 p 是主节点；余量只算同步源是 p 的成员，8.0 有 optimeWritten 时按它算
-function rpTrend(over, first2) {
+function rpTrend(over, first2, extra) {
   var t0 = 1700000000, d0 = new Date(t0 * 1000), d1 = new Date((t0 + 10) * 1000);
   var mem = function (name, id, state, lagSecs, at, x) {
     return Object.assign({ _id: id, name: name, state: state, stateStr: state === 1 ? 'PRIMARY' : state === 2 ? 'SECONDARY' : state === 3 ? 'RECOVERING' : 'ARBITER', health: 1, uptime: 1000,
@@ -803,7 +803,7 @@ function rpTrend(over, first2) {
   };
   var s1 = one(t0, 0), s2 = one(t0 + 10, 1);
   if (over) over(s1, s2);
-  return capOut(function () { mt.rsconf; mt.repl({ showCmd: false, width: 400, _status: s1, _status2: s2, _first: [t0 - 7200, first2 != null ? first2 : t0 - 7200], _members: [{ _id: 4, secondaryDelaySecs: 3600 }] }); });
+  return capOut(function () { mt.rsconf; mt.repl(Object.assign({ showCmd: false, width: 400, _status: s1, _status2: s2, _first: [t0 - 7200, first2 != null ? first2 : t0 - 7200], _members: [{ _id: 4, secondaryDelaySecs: 3600 }] }, extra || {})); });
 }
 function rpRow(out, name) { return (out.split('\n').filter(function (l) { return l.indexOf('| ' + name + ' ') === 0; })[0] || 'no row').replace(/ +/g, ' '); }
 run('mt.repl trend', function () {
@@ -829,6 +829,27 @@ run('mt.repl margin', function () {
   print(/FALLING_BEHIND \| +\| 0\.7 \|$/.test(rpRow(out, 'fall:27017')) ? 'lag up, margin up' : rpRow(out, 'fall:27017'));
   print(/FALLING_BEHIND \| +\| -1\.3 \|$/.test(rpRow(rpTrend(null, 1700000000 - 7180), 'fall:27017')) ? 'start moves, margin down' : rpRow(rpTrend(null, 1700000000 - 7180), 'fall:27017'));
 }, ['applied margin', 'written margin', 'chained: no margin', 'header coverage', 'elsewhere note', 'lag up, margin up', 'start moves, margin down']);
+// 余量提示（_last 给出 oplog 最新一条，窗口 2h 0m 10s）。延迟成员分开看：设定的延迟占窗口多少（容量），超出设定的部分（excessLag）；
+// 原来按原始延迟判断，dly 设定 1h、只超出 50 秒，也会被说成“只能重新初始同步”
+run('mt.repl margin notes', function () {
+  var t0 = 1700000000, L = { _last: t0 + 10 }, lines = function (out) { return out.split('\n').filter(function (l) { return /余量只剩|是延迟成员，设定延迟|比设定的延迟/.test(l); }); };
+  var at = function (x, lag, written) { var p = t0 + 10 - lag; x.optimeDate = new Date(p * 1000); x.optime = { ts: Timestamp(p, 1), t: NumberLong('1') }; if (written) x.optimeWritten = { ts: Timestamp(p, 1), t: NumberLong('1') }; };
+  var base = rpTrend(null, null, L);
+  print(/\n *margin: 59m 20s（dly:27017；/.test(base) && !lines(base).length && base.indexOf('重新初始同步') < 0 ? 'delayed within its delay: no note' : base);
+  var cap = rpTrend(null, null, Object.assign({ _members: [{ _id: 4, secondaryDelaySecs: 3650 }] }, L));
+  print(rsHas(cap, ['注意：dly:27017 是延迟成员，设定延迟 1h 0m，占了这个节点 oplog 窗口（2h 0m）的 50.6%：这是 oplog 大小和延迟设置的容量问题，不是复制异常'])
+    + (lines(cap).length === 1 ? '' : ' / ' + lines(cap).join(' | ')));
+  var ex = rpTrend(null, null, Object.assign({ _members: [{ _id: 4, secondaryDelaySecs: 3500 }] }, L));
+  print(rsHas(ex, ['注意：延迟成员 dly:27017 比设定的延迟（58m 20s）多落后了 2m 30s，余量只剩 59m 20s，不到 oplog 窗口（2h 0m）的一半：多出来的这部分是复制没跟上，继续落后的话可能掉出同步源的窗口，那样就要重新初始同步；余量按它回放到的位置算，它写进 oplog 的位置可能更新，所以是保守估算'])
+    + (lines(ex).length === 1 && ex.indexOf('是延迟成员，设定延迟') < 0 ? '' : ' / ' + lines(ex).join(' | ')));
+  var far = rpTrend(function (s1, s2) { at(s2.members[2], 4000); at(s2.members[7], 4000, true); }, null, L);
+  var wl = lines(far).filter(function (l) { return l.indexOf('w80:27017 的余量') >= 0; })[0] || '';
+  print(rsHas(far, ['注意：fall:27017 的余量只剩 53m 30s，不到 oplog 窗口（2h 0m）的一半：继续落后的话可能掉出同步源的窗口，那样就要重新初始同步（它的同步源是这个节点，按这个节点的 oplog 算）；余量按它回放到的位置算，它写进 oplog 的位置可能更新，所以是保守估算'])
+    + (/w80:27017 的余量只剩 53m 30s，.*按这个节点的 oplog 算）$/.test(wl) ? '' : ' / written: ' + wl));
+  // 不采样时只在需要时读 rs.conf()；读不到就不知道是不是延迟成员，照样提示并写明
+  var nocfg = rpTrend(null, null, { _status2: undefined, _members: undefined, _first: [t0 - 7200], _last: t0 });
+  print(rsHas(nocfg, ['注意：dly:27017 的余量只剩 58m 20s，不到 oplog 窗口（2h 0m）的一半：继续落后的话可能掉出同步源的窗口，那样就要重新初始同步（它的同步源是这个节点，按这个节点的 oplog 算）；rs.conf() 没读到，不知道它是不是延迟成员：是的话，落后里有一部分是设定的延迟；余量按它回放到的位置算']));
+}, ['delayed within its delay: no note', 'ok', 'ok', 'ok', 'ok']);
 run('mt.repl trend edge cases', function () {
   var idle = rpTrend(function (s1, s2) { s2.members[0].optimeDate = s1.members[0].optimeDate; });
   print(idle.indexOf('注意：主节点这段时间没有新写入') >= 0 ? 'primary idle' : idle);
@@ -1868,6 +1889,19 @@ run('mt.rsconf sim newlyAdded', function () {
   print(rsHas(rsSim({ _members: m5, _status: rsSt(m5, [null, null, null, 'STARTUP2', 'STARTUP2'], { votingMembersCount: 4, majorityVoteCount: 3, writeMajorityCount: 3 }) }),
     ['注意：rs.status() 的投票成员数是 4，配置里是 5，分不出是哪个新加的成员还没同步完', '现在：选举 UNKNOWN，majority 写入 UNKNOWN，数据副本还能挂 2 个']));
 }, ['ok', 'resync votes', 'ok']);
+// 没有 votingMembersCount：3.6～4.2 本来就没有，按配置算（结论不变）；4.4 起应该有，没有或者不知道服务端版本时认不出新加的成员，写 UNKNOWN。
+// 计数对不上（差的数目和 STARTUP2 的投票成员数不一样）也是 UNKNOWN
+run('mt.rsconf votes without votingMembersCount', function () {
+  var ms = [rsD(0), rsD(1), rsD(2), rsD(3, { priority: 0 })], st2 = [null, null, null, 'STARTUP2'], sim = function (v) { return rsSim({ _members: ms, _status: rsSt(ms, st2), _ver: v }); };
+  var same = '现在：选举还能挂 1 个（按票数 1、按候选人 2），majority 写入还能挂 0 个，数据副本还能挂 2 个';
+  ['4.0.28', '4.2.24'].forEach(function (v) { var out = sim(v); print(out.indexOf(same) >= 0 && !/UNKNOWN|votingMembersCount/.test(out) ? v + ' unchanged' : out); });
+  print(rsHas(sim('4.4.30'), ['注意：服务端是 4.4.30，rs.status() 却没有 votingMembersCount（4.4 起应该有）：看不出新加的成员是不是还在初始同步、暂时不投票，现在的选举和 majority 写入写 UNKNOWN',
+    '现在：选举 UNKNOWN，majority 写入 UNKNOWN']));
+  print(rsHas(sim(''), ['注意：不知道服务端版本，rs.status() 里也没有 votingMembersCount：', '现在：选举 UNKNOWN，majority 写入 UNKNOWN']));
+  print(rsHas(rsSim({ _members: ms, _status: rsSt(ms, st2, { votingMembersCount: 2, majorityVoteCount: 2, writeMajorityCount: 2 }) }), ['注意：rs.status() 的投票成员数是 2，配置里是 4，分不出', '现在：选举 UNKNOWN']));
+  var m5 = [rsD(0), rsD(1), rsD(2), rsD(3), rsD(4)];
+  print(rsHas(rsSim({ _members: m5, _status: rsSt(m5, []), _ver: '4.4.30', remove: ['d0:27017', 'd1:27017'] }), ['注意：移除了 2 个投票成员：4.4 起一次 reconfig 只能改变一个投票成员，要分 2 次']));
+}, ['4.0.28 unchanged', '4.2.24 unchanged', 'ok', 'ok', 'ok', 'ok']);
 // 地址很长（IPv6）时只写个数；现在和配置一样时写“同配置”，不重复一遍
 run('mt.rsconf sim long hosts', function () {
   var v6 = function (i) { return rsD(i, { host: '[fdbd:dccd:cde2:2002:8b5b:628a:24c8:080' + i + ']:6001', priority: 2 }); };
