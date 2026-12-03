@@ -102,6 +102,12 @@ jobs:
           - mongodb: '3.6'
             shell: mongo
             client: mongo:3.6
+          - mongodb: '4.0'
+            shell: mongo
+            client: mongo:4.0
+          - mongodb: '4.0'
+            shell: mongosh 1.x
+            client: mongo:6.0.4   # mongosh 1.8.0
           - mongodb: '4.4'
             shell: mongosh 1.x
             client: mongo:6.0.4   # mongosh 1.8.0
