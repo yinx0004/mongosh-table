@@ -404,7 +404,7 @@ mt.waits({all: true})      // 没有等待的行也列出来
 
 | 字段 | 说明 |
 |---|---|
-| `activeOps` / `waitingForLock` / `waitingForFlowControl`（表头） | 这一刻客户端连接上在执行的操作几个；在等锁、在等 flow control 的几个（包括内部线程） |
+| `activeOps` / `waitingForLock` / `waitingForFlowControl`（表头） | 这一刻客户端连接上在执行的操作几个（不算 `$currentOp` 自己和驱动心跳的长轮询：4.4 起驱动用带 `maxAwaitTimeMS` 的 `hello` 等拓扑变化，它一直挂着、算 active，连接多时有成百上千条，和 `mt.ps()` 一样不算）；在等锁、在等 flow control 的几个（包括内部线程） |
 | `lockQueue` / `cacheUsed` / `cacheDirty`（表头） | 全局锁现在排队的读、写；缓存用了多少、脏数据占多少 |
 | `kind` / `item` | `lock`（锁的资源）、`ticket`（`read` / `write`）、`flowControl`、`writeConflict`、`cache`（`appEvict` 应用线程帮忙驱逐、`waitForCache` 等缓存、`timedOutForCache`）、`disk`（`appRead` / `appWrite` 应用线程自己读写盘）、`wtLock`（WiredTiger 内部的锁） |
 | `waits/s` | 这段时间里的等待次数（写冲突是重试次数）：锁是开始等的次数，票据是排完队的次数 |

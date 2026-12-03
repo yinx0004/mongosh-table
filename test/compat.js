@@ -272,7 +272,9 @@ run('mt.locks all', function () { mt.locks({ all: true }); }, ['-- db.adminComma
 run('mt.waits', function () {
   var v = db.version().split('.').map(Number), v42 = v[0] > 4 || v[0] === 4 && v[1] >= 2, v70 = v[0] >= 7;
   var out = capOut(function () { mt.waits(); });
-  print(out.indexOf('-- db.serverStatus(): locks, wiredTiger, queues, flowControl, metrics.operation; ' + "db.getSiblingDB('admin').aggregate([{$currentOp: {allUsers: true, idleConnections: false, idleSessions: false, truncateOps: true}}, {$match: {active: true}}, {$limit: 10001}])，间隔 1 秒采样两次") === 0 ? 'ok cmd' : out);
+  print(out.indexOf('-- db.serverStatus(): locks, wiredTiger, queues, flowControl, metrics.operation; ' + "db.getSiblingDB('admin').aggregate([{$currentOp: {allUsers: true, idleConnections: false, idleSessions: false, truncateOps: true}}, {$match: {$and: [{active: true}, {$or: [{waitingForLock: true}, {waitingForFlowControl: true}, {$and: [{$or: [{client: {$exists: true}}, {client_s: {$exists: true}}]}, " +
+    '{command.currentOp: {$exists: false}}, {command.pipeline.0.$currentOp: {$exists: false}}, {$nor: [{command.maxAwaitTimeMS: {$exists: true}, $or: [{command.hello: {$exists: true}}, ' +
+    "{command.isMaster: {$exists: true}}, {command.ismaster: {$exists: true}}]}]}]}]}]}}, {$limit: 10001}])，间隔 1 秒采样两次") === 0 ? 'ok cmd' : out);
   print(/\n *activeOps: \d+\n *waitingForLock: \d+\n/.test(out) && /\n *lockQueue: readers \d+, writers \d+\n/.test(out) && /\n *cacheUsed: \d+\.\d%\n/.test(out) &&
     /waitingForFlowControl: \d+/.test(out) === v42 ? 'ok head' : out);
   print(/\| lock +\| Global +\| +[\d.]+ \| +[\d.]+ \|/.test(out) && /\| lock +\| Database +\|/.test(out) && /\| lock +\| Collection +\|/.test(out) &&
@@ -306,10 +308,14 @@ run('mt.waits injected', function () {
           read: { out: 1, available: 4, totalTickets: 5, addedToQueue: 0, totalTimeQueuedMicros: 0, queueLength: 0 } } } };
     return x ? x(d) : d;
   };
-  var ops = [{ client: '10.0.0.1:5000', waitingForLock: true, command: { insert: 'c' } }, { client: '10.0.0.2:5000', waitingForFlowControl: true, command: { update: 'c' } }, { desc: 'ReplWriterWorker', waitingForLock: true }];
+  // 4.4 起驱动心跳的长轮询（带 maxAwaitTimeMS 的 hello / isMaster）也是 active 的操作，不算进 activeOps；$currentOp 自己也不算
+  var hb = function (c, cmd) { return { client: c, active: true, command: Object.assign(cmd, { maxAwaitTimeMS: NumberLong(10000), topologyVersion: { counter: NumberLong(0) } }) }; };
+  var ops = [{ client: '10.0.0.1:5000', waitingForLock: true, command: { insert: 'c' } }, { client: '10.0.0.2:5000', waitingForFlowControl: true, command: { update: 'c' } }, { desc: 'ReplWriterWorker', waitingForLock: true },
+    hb('10.0.0.3:5000', { hello: 1 }), hb('10.0.0.4:5000', { isMaster: 1 }), hb('10.0.0.5:5000', { ismaster: 1 }), { client: '10.0.0.6:5000', active: true, command: { hello: 1 } },
+    { client: '10.0.0.7:5000', active: true, command: { aggregate: 1, pipeline: [{ $currentOp: {} }] } }];
   var cols = ['kind', 'item', 'waits/s', 'waitMs/s', 'avgMs', 'now'];
   var out = capOut(function () { mt.waits({ showCmd: false, table: true, cols: cols, _samples: [ss(0), ss(1)], _ops: ops }); });
-  print(/(^|\n) *activeOps: 2\n *waitingForLock: 2\n *waitingForFlowControl: 1\n *lockQueue: readers 1, writers 3\n *cacheUsed: 96\.0%\n *cacheDirty: 25\.0%\n/.test(out) ? 'ok head' : out);
+  print(/(^|\n) *activeOps: 3\n *waitingForLock: 2\n *waitingForFlowControl: 1\n *lockQueue: readers 1, writers 3\n *cacheUsed: 96\.0%\n *cacheDirty: 25\.0%\n/.test(out) ? 'ok head' : out);
   print(/\| lock +\| Global +\| +22 \| +2500 \| 113\.6 \| +\|/.test(out) && /\| lock +\| Database +\| +0 \| +0 \| +\| +\|/.test(out) && !/\| (Mutex|oplog) /.test(out) ? 'ok locks' : out);
   print(/\| ticket +\| write +\| +50 \| +2000 \| +40 \| 5 \/ 5, queue 7 +\|/.test(out) && /\| ticket +\| read +\| +0 \| +0 \| +\| 1 \/ 5 +\|/.test(out) ? 'ok tickets' : out);
   print(/\| flowControl +\| acquire +\| +\| +400 \| +\| isLagged, 300\/s +\|/.test(out) && /\| writeConflict \| writeConflicts +\| +20 \| +\|/.test(out) ? 'ok flow conflicts' : out);

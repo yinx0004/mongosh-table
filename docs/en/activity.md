@@ -403,7 +403,7 @@ mt.waits({all: true})      // also list rows with no waits
 
 | Field | Meaning |
 |---|---|
-| `activeOps` / `waitingForLock` / `waitingForFlowControl` (header) | right now: operations running on client connections; those waiting for a lock or for flow control (internal threads included) |
+| `activeOps` / `waitingForLock` / `waitingForFlowControl` (header) | right now: operations running on client connections (not counting `$currentOp` itself or drivers' heartbeat long polls: from 4.4 drivers wait for topology changes with a `hello` that carries `maxAwaitTimeMS`, which stays active and can number in the hundreds or thousands with many connections; `mt.ps()` leaves them out too); those waiting for a lock or for flow control (internal threads included) |
 | `lockQueue` / `cacheUsed` / `cacheDirty` (header) | readers and writers queued on the global lock now; how full the cache is and how much of it is dirty |
 | `kind` / `item` | `lock` (the lock resource), `ticket` (`read` / `write`), `flowControl`, `writeConflict`, `cache` (`appEvict` = application threads helping evict, `waitForCache`, `timedOutForCache`), `disk` (`appRead` / `appWrite` = application threads reading and writing disk themselves), `wtLock` (WiredTiger internal locks) |
 | `waits/s` | waits in this period (for write conflicts, retries): for locks the waits that started, for tickets the waits that left the queue |
