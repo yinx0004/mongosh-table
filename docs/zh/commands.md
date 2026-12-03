@@ -136,6 +136,9 @@ mt.ps() — 正在执行的操作    MySQL: SHOW PROCESSLIST
   - 不让写入排队：4.4 之前 `profile` 命令要拿库锁，库上有没提交的事务或长写入时会让这个库的写入排队。`mt.check()` 在 4.4 之前不查 profiler；`mt.profile()` / `mt.slow()` 先用 `$currentOp` 看有没有占着写锁的操作，有就不查这个库，没有才查、最多等 1 秒。
   - 读票据用完时还能用的：`$currentOp`、`serverStatus`、`replSetGetStatus`、`top`、`lockInfo`、`getLog`、`getParameter` 不用票据（实测 4.4～8.0），所以 `mt.ps()`、`mt.locks()`、`mt.conns()`、`mt.status()`、`mt.engine()`、`mt.repl()` 照常出结果，可以用来看是谁占着票据。
   - 逐个集合查的命令（`mt.colls()`、`mt.frag()`、`mt.cache()`、`mt.ttl()`、`mt.unusedIdx()`、`mt.dupIdx()`、`mt.latency()`、`mt.check()`）默认最多查 1000 个集合、30 秒（`maxColls`、`budgetMs`；`mt.config()` 或这一次的选项可以改，`0` = 不限），没查全时表下注明“只查了前 N/M 个集合”。
+    - `budgetMs` 从开始准备列集合算起：读打开文件数上限、分片键，每个库的 `listCollections` 和它的 getMore，再到逐个集合查，都算在里面；每个库列集合之前、每次 getMore 之前、每查一个集合之前各看一次（软预算，打断不了正在执行的命令）。
+    - 列集合时用完了就停：后面的库不再列，列到一半的关掉游标，表下写明哪些库没列全，集合总数写成 `M+`（只算列出来的），没列出来的不代表没有；`mt.check()` 里这几项写 UNKNOWN。实测 3000 个集合的 `listCollections` 只要 12～29 ms，所以通常不会停在这里。
+    - 列集合不另设数量上限：`maxColls` 已经限制了实际查的个数，再限制列出的个数，“N/M”里的 M 就不知道了。
   - 打开的文件和连接快到上限（`maxOpenFiles`）的 80% 时也会停，这一条不能关。多久看一次按离 80% 还剩多少定：一个集合最多打开 65 个文件（集合本身和最多 64 个索引），余量不到 65 个就停，所以 MongoTab 自己不会把它推过 80%（别的连接、别的操作同时打开文件时仍可能越过），余量大时很少看。拿不到上限或打开文件数时（不是 Linux、连的是 mongos），表下会写明这层保护不可用。原因是：`$collStats` 会让 WiredTiger 打开平时关着的集合和索引文件，实测 3000 个集合时，`mt.cache()` 让 mongod 打开的文件从 48 个涨到 9051 个，集合再多可能超过上限（Too many open files）。
   - 查运行中的操作（`mt.ps()`、`mt.conns()`、`mt.locks()`、`mt.txns()`、`mt.builds()` 等）用 `$currentOp` 聚合分批取：`currentOp` 命令的结果装在一个文档里，连接、会话很多时超过 16MB 就失败。
     - 只取用得到的：每个命令在服务端按它用到的条件过滤（`mt.txns()` 只取带事务的，`mt.builds()` 只取建索引的，`mt.check()` 只取超过阈值的长操作、在等锁的、带事务的和建索引的），不取空闲连接；空闲的事务在 `idleSessions` 里，照样看得到。4.0 上 1000 个空闲连接加一个空闲事务实测：`mt.txns()` 传回 1 条，原来是 1028 条。4.4 起驱动的心跳长轮询算活跃操作，所以只关掉空闲连接不够，要按条件过滤。`mt.ps()` 的过滤、排序和条数也在服务端做，连接风暴时只传回要显示的几十条（默认 20 条）。

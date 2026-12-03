@@ -433,6 +433,22 @@ run('mt.config maxColls', function () {
   try { mt.dupIdx({ showCmd: false }); mt.ttl({ showCmd: false }); } finally { mt.config({ maxColls: 1000 }); }
 }, ['只查了前 1/']);
 run('mt.colls maxColls 0', function () { mt.colls('mtest', { maxColls: 0, showCmd: false }); }, ['| orders ']);
+// budgetMs 从开始列集合算起，列集合的 getMore 之间也看（_listBatch 每批几条，_now 是测试时钟，每次加 400 ms）。
+// 用完了就停，关掉列集合的游标，集合总数写成 N+；mt.check() 列集合时就用完了也不能写 OK
+run('mt.colls budget covers listing', function () {
+  var d = db.getSiblingDB('mtenum'), oc = function () { return String(db.serverStatus().metrics.cursor.open.total); };   // NumberLong：按字符串比
+  for (var i = 0; i < 30; i++) d.getCollection('c' + (i < 10 ? '0' : '') + i).insertOne({ x: i });
+  var clk = function (step) { var t = 0; return function () { t += step; return t; }; };
+  try {
+    var before = oc(), out = capOut(function () { mt.colls('mtenum', { budgetMs: 1000, _listBatch: 5, _now: clk(400), showCmd: false }); });
+    print(out.indexOf('只查了前 0/10+ 个集合（budgetMs 1000）') >= 0 && out.indexOf('列集合时用完了 budgetMs（1000 ms）：mtenum 没列全，集合总数只算了列出来的（写成 N+）') >= 0 ? 'cut' : out);
+    print(oc() === before ? 'cursor closed' : 'open cursors ' + before + ' -> ' + oc());
+    var full = capOut(function () { mt.colls('mtenum', { _listBatch: 5, showCmd: false, limit: 50 }); });
+    print(/30 rows in set/.test(full) && full.indexOf('没列全') < 0 ? 'full listing in batches' : full);
+    var ck = capOut(function () { mt.check({ domain: 'collections', budgetMs: 1, _now: clk(1000), table: true }); });
+    print(/冗余索引 +\| UNKNOWN +\| 列集合时用完了 budgetMs，/.test(ck) && ck.indexOf('（逐个集合的检查：0/0+ 个集合）') >= 0 ? 'check unknown' : ck);
+  } finally { d.dropDatabase(); }
+}, ['cut', 'cursor closed', 'full listing in batches', 'check unknown']);
 run('mt.log', function () { mt.log({ cols: 'time,sev,comp,ctx,msg' }); }, ["-- db.adminCommand({getLog: 'global'})", '| time ', '| sev ', '| comp ', '(共 ', '只显示最后 20 行)']);
 run('mt.log n', function () { mt.log(3, { cols: 'sev,msg', table: true }); }, ['3 rows in set', '只显示最后 3 行)']);
 run('mt.log grep', function () { mt.log('connection accepted', { n: 2, cols: 'comp,msg', table: true }); }, ['| NETWORK ', 'onnection accepted']);
@@ -2010,7 +2026,8 @@ run('mt.check maxColls', function () { mt.check({ maxColls: 1, table: true }); }
 ]);
 run('mt.check budgetMs', function () {
   var out = capOut(function () { mt.check({ budgetMs: 1, table: true }); });
-  print(/只查了前 \d+\/\d+ 个集合（budgetMs 1）/.test(out) ? 'budget hit' : out);
+  // 预算从开始列集合算起：1 ms 可能在列集合时就用完了，那时一个集合也没查，只有“没列全”的说明
+  print(/只查了前 \d+\/\d+\+? 个集合（budgetMs 1）/.test(out) || /UNKNOWN \| 列集合时用完了 budgetMs/.test(out) ? 'budget hit' : out);
 }, ['budget hit']);
 // 要读票据的命令都带 maxTimeMS，读票据用完时不会一直等。maxTimeAlwaysTimeOut 让带 maxTimeMS 的命令立刻超时，相当于一直拿不到票据
 function timeoutAll(fn) {

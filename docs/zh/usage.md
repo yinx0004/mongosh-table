@@ -217,7 +217,7 @@ SO20240101002,Bob,2.5,(无字段)
 | `showCmd` | `true` | DBA 命令先打印等价的原生命令 |
 | `maxTimeMS` | `10000` | 要读票据的命令（列库、列集合和索引、读 oplog、逐集合统计、抽样等）和 `$currentOp` 每次最多执行多久（毫秒），`0` 不限，见 [DBA 常用命令](commands.md) 里的“生产上的保护” |
 | `maxColls` | `1000` | 逐个集合查的命令（`mt.cache()`、`mt.unusedIdx()` 等）最多查几个集合，`0` 不限 |
-| `budgetMs` | `30000` | 逐个集合查的命令最多花多少毫秒，`0` 不限；`mt.conns()` 取 `$currentOp` 的结果也算在里面（软预算，只在两批结果之间检查） |
+| `budgetMs` | `30000` | 逐个集合查的命令最多花多少毫秒，从开始列集合算起（列集合也算在里面），`0` 不限；`mt.conns()` 取 `$currentOp` 的结果也算在里面（软预算，只在两批结果之间检查） |
 | `enumLimit` | `10000` | `mt.conns()` 当前连接数到了这么多就不枚举连接，`{all: true}` 照样枚举；必须是正整数 |
 | `checkThresholds` | `null` | `mt.check()` 的阈值，如 `{lag: [30, 300]}`，按键合并，见 [mt.check()](activity.md#mtcheck一键体检) |
 
