@@ -577,7 +577,7 @@ mt.hot({history: true, op: 'write', seconds: 60})    // inserts, updates and del
 |---|---|
 | `seconds` | how many recent seconds of the oplog to read, default 30 |
 | `op` | which writes to count: `'update'` (default; hot updates are the ones most tied to write conflicts), `'insert'`, `'delete'`, `'write'` (all, with a `writes` column: updates, inserts and deletes) |
-| `maxEntries` | most oplog entries to read, default 50000; it stops there |
+| `maxEntries` | most oplog entries to read, default 50000; it stops there (on 3.6 to 4.2 it keeps the newest) |
 | `maxEvents` | most document writes to count (after expanding transactions), default 100000 |
 
 The header is the concentration: the period actually counted (`from` / `to` / `seconds`), oplog entries read, matching document writes and per second, how many documents were written, the share of the 1 / 5 / 10 written most, and the most writes on one document. Below it, one row per document: `count`, `share%`, `perSec`.
@@ -629,7 +629,7 @@ oplogEntries: 28980
 Note: reading the oplog costs the primary too; you can run it on a secondary (its oplog is the same)
 ```
 
-- **How the oplog is read**: the server reads by time only (from `seconds` ago, with `oplogReplay` before 4.4, so it does not scan the whole oplog); collection and operation are filtered in the shell, and it stops after `maxEntries` entries. There is no collection filter on the server because, when the target collection is a small part, the server would still read the whole period. When a limit or `maxTimeMS` cuts it short, the notes say how much was covered. The run above read 29,000 entries in under a second. It costs the primary too, so you can run it on a secondary (the oplog is the same).
+- **How the oplog is read**: the server reads by time only, so it does not scan the whole oplog, and returns only the few fields used (time, operation, collection, `_id`), not the documents. From 4.4 it reads forward from `seconds` ago; on 3.6 to 4.2 it reads from the newest entry back and stops at `seconds` ago (on these versions, jumping to the start needs `oplogReplay`, and with it the server ignores the projection and returns every entry whole; see the [oplog benchmark](bench-oplog.md)). Collection and operation are filtered in the shell, and it stops after `maxEntries` entries: from 4.4 those are the earliest ones, on 3.6 to 4.2 the newest. There is no collection filter on the server because, when the target collection is a small part, the server would still read the whole period. When a limit or `maxTimeMS` cuts it short, the notes say how much was covered. The run above read 29,000 entries in under a second. It costs the primary too, so you can run it on a secondary (the oplog is the same).
 - **It counts document-level writes**: an `updateMany` that changes n documents is n oplog entries; an update that changes nothing is not in the oplog; only successful writes are there, so for conflict retries and writes that failed see `mt.conflicts()`. Documents are counted by `_id`.
 - **Transactions**: `applyOps` is expanded and each item counts once. Large transactions split into several entries (4.2+) count as usual. Cross-shard transactions (`prepare`) count only when their commit is in what was read; aborted ones do not count; writes whose commit was not seen are counted under the table.
 - **Through mongos** the oplog cannot be read: run it on a member of each shard (a secondary if you can).

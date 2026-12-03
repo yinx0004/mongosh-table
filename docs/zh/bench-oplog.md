@@ -12,7 +12,7 @@ bash test/bench/oplog.sh mongo:8.0.4 mongo:8.0.4 bench-out/oplog-8.0.4 3072
 ## 结论
 
 - **`mt.elections({history: true, hours: 0})`**：扫完 3 GB（约 20 万条）要 1.2～10 秒，同一台上前后几次能差好几倍（缓存冷热）。默认的 `maxTimeMS`（10 秒）在 8.0.4 上第一次就超时了：按设计不列出任何一任，写明原因，游标也关掉了。实现不改；`hours` 默认 24 小时，只有明确写 `hours: 0` 才扫整个 oplog，帮助里已经写了这是 L4。
-- **`mt.hot({history: true})` 在 3.6～4.2 上投影没有生效**：要跳到起点，find 带了 `oplogReplay: true`，而这几个版本上带了它服务端就**不按投影返回**，每条 oplog 原样传回。区间里有 60 个 10 MB 的文档时，4.0 上客户端峰值从 41 MB 涨到 915 MB（老 `mongo`）、从 537 MB 涨到 2034 MB（mongosh 1.8.0）；8.0.4 上同样的数据只涨 37 MB。这个要改，见最后一节。
+- **`mt.hot({history: true})` 在 3.6～4.2 上投影没有生效**：要跳到起点，find 带了 `oplogReplay: true`，而这几个版本上带了它服务端就**不按投影返回**，每条 oplog 原样传回。区间里有 60 个 10 MB 的文档时，4.0 上客户端峰值从 41 MB 涨到 915 MB（老 `mongo`）、从 537 MB 涨到 2034 MB（mongosh 1.8.0）；8.0.4 上同样的数据只涨 37 MB。已经改了，见最后一节。
 - **游标**：所有运行前后 `metrics.cursor.open.total` 都是 0，包括超时停下的那一次。
 
 ## 环境和方法
@@ -62,7 +62,7 @@ bash test/bench/oplog.sh mongo:8.0.4 mongo:8.0.4 bench-out/oplog-8.0.4 3072
 
 4.4 起服务端忽略这个参数，自己判断要不要跳到起点，投影照常。
 
-## 要改的：3.6～4.2 上的 mt.hot({history: true})
+## 改法：3.6～4.2 上的 mt.hot({history: true})
 
 4.0 上读最近 2502 条（oplog 共 23,010 条）的几种做法：
 
@@ -72,4 +72,13 @@ bash test/bench/oplog.sh mongo:8.0.4 mongo:8.0.4 bench-out/oplog-8.0.4 3072
 | find 或 aggregate 不带 `oplogReplay` | 193 KB | 23,010 条（整个 oplog） |
 | 从新往旧按 `$natural: -1` 读、不带过滤，读到起点之前就停、关掉游标 | 231 KB | 3000 条（区间加最后一批） |
 
-最后一种在 4.0 和 8.0.4 上都是投影生效、只多扫一批，所以 3.6～4.2 上的 `mt.hot({history: true})` 改成这样读；读到 `maxEntries` 时留下的是最新的那些，覆盖时间相应写成从最早读到的一条到现在。另开 PR 做。`mt.elections()` 的过滤条件只匹配很小的空操作，不用改。
+最后一种在 4.0 和 8.0.4 上都是投影生效、只多扫一批，所以 3.6～4.2 上的 `mt.hot({history: true})` 改成了这样读；读到 `maxEntries` 时留下的是最新的那些，覆盖时间写成从最早读到的一条到现在。4.4 起照旧正着读。`mt.elections()` 的过滤条件只匹配很小的空操作，不用改。
+
+改了之后在 4.0 上重跑上面 `mt.hot()` 那一组（同样 60 个 10 MB 的文档加 1.65 万次更新）：
+
+| 客户端 | 客户端峰值（前 → 后） | 执行时间 | 服务端扫描 |
+|---|---|---|---|
+| 老 `mongo` 4.0 | 41 → 57 MB（原来 915 MB） | 2957 ms（原来 6311） | 18,001 条（区间 17,564 条加最后一批） |
+| mongosh 1.8.0 | 540 → 682 MB（原来 2034 MB） | 3423 ms（原来 6946） | 18,001 条 |
+
+compat.js 的 `mt.hot history newest first` 在每个版本上都按这种读法跑一次：8 个 1 MB 的文档在区间里，服务端传回的字节数（`network.bytesOut` 的增量）要小于 4 MB，读到 `maxEntries` 时留下最新的，游标关掉；同时确认正着读带 `oplogReplay` 时 3.6～4.2 传回超过 8 MB、4.4 起小于 4 MB。
