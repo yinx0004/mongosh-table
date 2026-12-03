@@ -197,8 +197,9 @@ pressureGuard: cacheUsed 78.0%（CRIT ≥ 60%）
 ```
 
 - **`{ignorePressure: true}` 照样执行**：只跳过压力保护，`maxTimeMS`、`maxColls` / `budgetMs`、打开文件数、`maxEntries`、`maxBytes` 这些限制照旧。`mt.desc()`、`mt.bigdocs()` 原有的 `force` 是跳过抽样前的检查，和这个无关，也不绕过压力保护。`mt.check()` 原来的 `{deep: true}` 还能用。
-- **看的是连上的这个节点**：L3、L4 的命令也在它上面执行，所以到从节点上跑时看的是从节点的压力。mongos 上没有缓存和票据（它们在各分片上），只看得到连接数，8.0 起还有 mongos 自己的锁队列，看不到的在表头的 `unknown` 里写明没算，`scope` 一行写明看的只是这个 mongos：**它不代表各分片的压力**，而经 mongos 逐个集合的命令（`mt.colls()`、`mt.frag()` 等）会发到各分片。要看分片的压力，连到分片的成员上执行。`mt.shards()` 读的是配置服务器。
-- **个别项拿不到的不拦**：老版本、mongos 上没有的项写在 `unknown` 里，按拿到的几项判断。
-- **整个检查做不了时是 UNKNOWN，和 CRIT 一样处理**：`serverStatus` 失败（超时、网络错误、没有权限），或者五项一项都拿不到时，看不出压力，就不当作没有压力：能降级的降级，不能降级的不执行，表头的 `pressureGuard` 写 `UNKNOWN` 和原因。确实要执行时加 `{ignorePressure: true}`，其他限制照旧。
-- 检查本身是一次 `serverStatus`（不取 `repl`、`metrics`、`locks` 这几段），开销是 L1；不在压力大的时候什么都不多打印。
+- **看的是连上的这个节点**：L3、L4 的命令也在它上面执行，所以到从节点上跑时看的是从节点的压力。
+- **mongos 上只看了 mongos 自己**：mongos 的 `serverStatus` 只有连接数，8.0 起还有它自己的锁队列（3.6～8.0.4 实测）。缓存和票据在各分片上，8.0 之前也没有锁队列，这几项在 mongos 上**不适用**，写在表头的 `scope` 一行里，不算进 `unknown`。L3 / L4 的命令在 mongos 上**放行时也会打出** `pressureGuard: 没到 CRIT：…` 和 `scope` 两行，写明只看了这个 mongos、没看各分片：**它不代表各分片的压力**，而经 mongos 逐个集合的命令（`mt.colls()`、`mt.frag()` 等）会发到各分片。要看分片的压力，连到分片的成员上执行；MongoTab 不会自动去各分片查。`mt.conns()` 看的就是这个 mongos 的客户端，放行时不打。`mt.shards()` 读的是配置服务器。
+- **不适用和拿不到分开**：mongos 上没有的项、存储引擎不是 WiredTiger（比如 mmapv1）时的缓存和票据是不适用，写在 `scope` 里；本应有却拿不到的项写在 `unknown` 里。个别项拿不到不拦，按拿到的几项判断，但**放行时也会打出** `pressureGuard` 和 `unknown` 两行，说明只查了其余几项，不代表实例的压力没问题。
+- **整个检查做不了时是 UNKNOWN，和 CRIT 一样处理**：`serverStatus` 失败（超时、网络错误、没有权限），或者适用的几项一项都拿不到时，看不出压力，就不当作没有压力：能降级的降级，不能降级的不执行，表头的 `pressureGuard` 写 `UNKNOWN` 和原因。确实要执行时加 `{ignorePressure: true}`，其他限制照旧。
+- 检查本身是一次 `serverStatus`（不取 `repl`、`metrics`、`locks` 这几段），开销是 L1。五项都拿到、都没到 CRIT 的 mongod 上什么都不多打印。
 - `mt.help('名字')` 的“开销”一段里有一行“压力大时”，写明这个命令会怎么做。

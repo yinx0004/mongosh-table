@@ -195,7 +195,13 @@
         forced: '按 {ignorePressure: true} 照样执行',
         noCheck: 'UNKNOWN：serverStatus 失败（{0}），看不出实例的压力，按 CRIT 一样处理',
         noFields: 'UNKNOWN：serverStatus 里缓存、票据、锁队列、连接数一项都没有，看不出实例的压力，按 CRIT 一样处理',
-        mongosScope: '看的只是这个 mongos 自己（连接数，8.0 起还有它的锁队列），不代表各分片的压力；经 mongos 逐个集合的命令会发到各分片'
+        pass: '没到 CRIT：{0}',
+        unknownPass: '{0|、}（拿不到，没算）：只查了其余几项，不代表实例的压力没问题',
+        mongosScope: function (keys, queueVer, shards) {
+          return '只看了这个 mongos 自己' + (shards ? '，没看各分片，而这个命令会经 mongos 发到各分片' : '') +
+            '；mongos 上没有 ' + keys.join('、') + (queueVer ? '（queue 8.0 起才有）' : '') + '，这几项不适用';
+        },
+        engineScope: '存储引擎是 {0}，没有 {1|、}，这几项不适用'
       },
       wt: {
         rate: 'waitMs/s 是这段时间里所有线程等的时间加起来 ÷ 秒数，1000 大约相当于一直有 1 个线程在等；waits/s 是这段时间里的等待次数',
@@ -641,10 +647,11 @@
           return x;
         },
         noWt: '不是 WiredTiger',
+        noSs: 'serverStatus 里没有 {0}',
         noFs: 'dbStats 里没有 fsTotalSize',
         limited: '只查了前 {0}/{1} 个集合（{2}）',
         scanned: '（逐个集合的检查：{0}/{1} 个集合）',
-        pressure: '（服务器压力大：{0|、} 是 CRIT，跳过了逐个集合的检查；mt.check({ignorePressure: true}) 照样做）',
+        pressure: function (keys, unk) { return '（' + (unk ? '看不出服务器的压力：' + keys.join('、') + ' 都是 UNKNOWN' : '服务器压力大：' + keys.join('、') + ' 是 CRIT') + '，跳过了逐个集合的检查；mt.check({ignorePressure: true}) 照样做）'; },
         oplogEst: '{0}，还没写满（用了 {2}），估计写满后约 {1}',
         oplogShort: '{0}，还没写满（用了 {1}），时间太短估不出写满后能覆盖多久',
         delayed: '延迟成员，设定 {0}',
@@ -660,7 +667,7 @@
         afterPressure: '（L3，等压力缓解后再执行）',
         incomplete: function (n, unk) { return '检查不完整：' + n + ' 项没查' + (unk ? '（UNKNOWN ' + unk + '）' : '') + '，不能据此说没有问题；原因见“按领域”的 detail'; },
         skipQuick: 'quick: true，没查',
-        skipPressure: function (keys) { return '服务器压力大（' + keys.join('、') + ' 是 CRIT），没查'; },
+        skipPressure: function (keys, unk) { return unk ? '看不出服务器的压力（' + keys.join('、') + ' 都是 UNKNOWN），没查' : '服务器压力大（' + keys.join('、') + ' 是 CRIT），没查'; },
         covered: '集合遍历：查了 {0}/{1} 个集合',
         covNone: '集合遍历：没做',
         noShown: '没有要显示的项',
@@ -952,7 +959,13 @@
         forced: 'run anyway because of {ignorePressure: true}',
         noCheck: 'UNKNOWN: serverStatus failed ({0}), so the pressure is unknown and handled the same as CRIT',
         noFields: 'UNKNOWN: serverStatus has none of cache, tickets, lock queue or connections, so the pressure is unknown and handled the same as CRIT',
-        mongosScope: 'this checks only this mongos itself (connections, and from 8.0 its lock queue), not the pressure on the shards; per-collection commands through mongos go to the shards'
+        pass: 'below CRIT: {0}',
+        unknownPass: '{0|, } (not available, not counted): only the other items were checked, which does not show the server is fine',
+        mongosScope: function (keys, queueVer, shards) {
+          return 'checked only this mongos itself' + (shards ? ', not the shards, although this command goes through mongos to the shards' : '') +
+            '; mongos has no ' + keys.join(', ') + (queueVer ? ' (queue only from 8.0)' : '') + ', so these do not apply';
+        },
+        engineScope: 'the storage engine is {0}, which has no {1|, }, so these do not apply'
       },
       wt: {
         rate: 'waitMs/s is the time all threads spent waiting in this period ÷ seconds, so 1000 is about one thread waiting the whole time; waits/s is the number of waits in this period',
@@ -1396,10 +1409,11 @@
           return x;
         },
         noWt: 'not WiredTiger',
+        noSs: 'serverStatus has no {0}',
         noFs: 'dbStats has no fsTotalSize',
         limited: 'only the first {0}/{1} collections checked ({2})',
         scanned: '(per-collection checks: {0}/{1} collections)',
-        pressure: '(the server is under pressure: {0|, } CRIT, so the per-collection checks were skipped; mt.check({ignorePressure: true}) runs them anyway)',
+        pressure: function (keys, unk) { return '(' + (unk ? 'the server pressure is unknown: ' + keys.join(', ') + ' all UNKNOWN' : 'the server is under pressure: ' + keys.join(', ') + ' CRIT') + ', so the per-collection checks were skipped; mt.check({ignorePressure: true}) runs them anyway)'; },
         oplogEst: '{0}, not full yet ({2} used), about {1} once full (estimated)',
         oplogShort: '{0}, not full yet ({1} used), too early to estimate how much a full oplog covers',
         delayed: 'delayed member, set to {0}',
@@ -1414,7 +1428,7 @@
         afterPressure: ' (L3: run it once the pressure eases)',
         incomplete: function (n, unk) { return 'incomplete check: ' + n + ' items not checked' + (unk ? ' (UNKNOWN ' + unk + ')' : '') + ', so this does not show there are no problems; see detail under by domain'; },
         skipQuick: 'quick: true, not checked',
-        skipPressure: function (keys) { return 'server under pressure (' + keys.join(', ') + ' CRIT), not checked'; },
+        skipPressure: function (keys, unk) { return unk ? 'server pressure unknown (' + keys.join(', ') + ' all UNKNOWN), not checked' : 'server under pressure (' + keys.join(', ') + ' CRIT), not checked'; },
         covered: 'collection scan: {0}/{1} collections',
         covNone: 'collection scan: not done',
         noShown: 'nothing to show',
@@ -8035,6 +8049,8 @@
       return v >= crit ? 'CRIT' : v >= warn ? 'WARN' : 'OK';
     };
     var ss = runCmd(a, { serverStatus: 1 });
+    if (typeof o._ssMod === 'function') ss = o._ssMod(ss);   // 测试用：改掉 serverStatus 里的字段
+    var engNa = pressureNa(ss, {}).engine;   // 引擎不是 WiredTiger（比如 mmapv1）：缓存、票据不适用；是 WiredTiger 却拿不到的是 UNKNOWN
     var hello = helloDoc(a), isRs = !!hello.setName;
     // 服务端只取下面几项用得到的：运行超过 longOps 阈值的、在等锁的、带事务的（空闲事务在 idleSessions 里）、建索引的。
     // 心跳和内部线程只在 longOps / lockWait 里排除（clientOps），不套到事务和建索引上
@@ -8116,12 +8132,12 @@
     }
     try {
       var wc = (ss.wiredTiger || {}).cache || {}, used = toNum(wc['bytes currently in the cache']), max = toNum(wc['maximum bytes configured']);
-      if (!max) na(ck.noWt);
+      if (!max) { if (engNa) na(ck.noWt); throw new Error(ck.noSs('wiredTiger.cache')); }
       add('cacheUsed', level(used / max * 100, th.cacheUsed[0], th.cacheUsed[1]), pctText(used, max) + ' (' + sizeText(used) + ' / ' + sizeText(max) + ')', 'mt.cache()');
     } catch (e) { ckFail('cacheUsed', e); }
     try {
       var wc = (ss.wiredTiger || {}).cache || {}, dirty = toNum(wc['tracked dirty bytes in the cache']), max = toNum(wc['maximum bytes configured']);
-      if (!max) na(ck.noWt);
+      if (!max) { if (engNa) na(ck.noWt); throw new Error(ck.noSs('wiredTiger.cache')); }
       add('cacheDirty', level(dirty / max * 100, th.cacheDirty[0], th.cacheDirty[1]), pctText(dirty, max) + ' (' + sizeText(dirty) + ')', 'mt.status()');
     } catch (e) { ckFail('cacheDirty', e); }
     var ct = (ss.queues && ss.queues.execution) || (ss.wiredTiger || {}).concurrentTransactions;   // 8.0 起在 queues.execution；7.0 起改成动态的，可能没有
@@ -8130,13 +8146,16 @@
         var rp = toNum(ct.read.out) / toNum(ct.read.totalTickets) * 100, wp = toNum(ct.write.out) / toNum(ct.write.totalTickets) * 100;
         add('tickets', level(Math.max(rp, wp), th.tickets[0], th.tickets[1]), 'read ' + toNum(ct.read.out) + '/' + toNum(ct.read.totalTickets) + ', write ' + toNum(ct.write.out) + '/' + toNum(ct.write.totalTickets), 'mt.ps()');
       } catch (e) { ckFail('tickets', e); }
-    }
+    } else try { if (engNa) na(ck.noWt); throw new Error(ck.noSs('tickets')); } catch (e) { ckFail('tickets', e); }
     try {
-      var q = (ss.globalLock || {}).currentQueue || {}, n = (toNum(q.readers) || 0) + (toNum(q.writers) || 0);
+      var q = isDoc(ss.globalLock) && isDoc(ss.globalLock.currentQueue) ? ss.globalLock.currentQueue : null;
+      if (!q) throw new Error(ck.noSs('globalLock.currentQueue'));
+      var n = (toNum(q.readers) || 0) + (toNum(q.writers) || 0);
       add('queue', level(n, th.queue[0], th.queue[1]), 'readers ' + (toNum(q.readers) || 0) + ', writers ' + (toNum(q.writers) || 0), 'mt.locks()');
     } catch (e) { ckFail('queue', e); }
     try {
-      var c = ss.connections || {}, cur = toNum(c.current) || 0, all = cur + (toNum(c.available) || 0);
+      var c = isDoc(ss.connections) ? ss.connections : {}, cur = toNum(c.current) || 0, all = cur + (toNum(c.available) || 0);
+      if (c.current == null || !all) throw new Error(ck.noSs('connections'));
       add('conns', level(all ? cur / all * 100 : 0, th.conns[0], th.conns[1]), cur + ' / ' + all + ' (' + pctText(cur, all) + ')', 'mt.conns()');
     } catch (e) { ckFail('conns', e); }
     // 数据目录所在文件系统的使用率（dbStats 的 fsUsedSize / fsTotalSize，3.6 起）；日志、journal 放在别的盘上时不在这里
@@ -8208,7 +8227,10 @@
       finish('profiler', tk, { kinds: ['prof'], n: dbsList.length, dbUnit: true }, l2.length ? 'WARN' : 'OK', ck.level2(l2), l2.length ? ck.adv.profiler : '');
     } catch (e) { ckFail('profiler', e); }
     // 缓存、票据、等锁队列、连接数有 CRIT 时服务器已经很吃力：默认跳过逐个集合的检查，{ignorePressure: true}（旧的名字 deep）照样做
-    var hot = o.quick || !wantColl || o.deep || o.ignorePressure === true ? [] : PRESSURE_KEYS.filter(function (k) { return stOf[k] === 'CRIT'; });
+    // 适用的几项全是 UNKNOWN 时看不出压力，和压力保护一样按 CRIT 处理（hotUnk）
+    var pUse = PRESSURE_KEYS.filter(function (k) { return k in stOf && stOf[k] !== 'SKIP'; });
+    var hotUnk = pUse.length > 0 && pUse.every(function (k) { return stOf[k] === 'UNKNOWN'; });
+    var hot = o.quick || !wantColl || o.deep || o.ignorePressure === true ? [] : hotUnk ? pUse : PRESSURE_KEYS.filter(function (k) { return stOf[k] === 'CRIT'; });
     var scanNote = '', cov = null;   // cov：逐个集合的遍历查了几个、一共几个
     if (!o.quick && wantColl && !hot.length && stall) {
       for (var sk = ['ttlOverdue', 'dupIdx', 'unusedIdx', 'frag'], si0 = 0; si0 < sk.length; si0++) ckFail(sk[si0], stallErr());
@@ -8277,7 +8299,7 @@
     // quick 或压力保护没做逐个集合的检查：分组显示时这四项写成 SKIP，写明原因（不是“不适用”，检查不完整）
     if (grouped && wantColl && !('frag' in stOf) && (o.quick || hot.length)) {
       for (var pk = ['ttlOverdue', 'dupIdx', 'unusedIdx', 'frag'], pi = 0; pi < pk.length; pi++) {
-        add(pk[pi], 'SKIP', o.quick ? ck.skipQuick : ck.skipPressure(hot.map(function (k) { return ck.names[k]; })), '');
+        add(pk[pi], 'SKIP', o.quick ? ck.skipQuick : ck.skipPressure(hot.map(function (k) { return ck.names[k]; }), hotUnk), '');
         notRun[pk[pi]] = true;
       }
     }
@@ -8302,7 +8324,7 @@
     } else checkGrouped(sel, domOf, doms, notRun, cov, stOf, o, out, isIssue, strip);
     if (thChanged.length) out.push(ck.th.custom(thChanged));
     for (var stList = [], stOrder = ['CRIT', 'WARN', 'UNKNOWN', 'OK', 'INFO', 'SKIP'], si = 0; si < stOrder.length; si++) if (counts[stOrder[si]]) stList.push(stOrder[si] + ' ' + counts[stOrder[si]]);
-    out.push(ck.summary(stList) + (o.quick ? ' ' + ck.quick : hot.length ? ' ' + ck.pressure(hot.map(function (k) { return ck.names[k]; })) : scanNote));
+    out.push(ck.summary(stList) + (o.quick ? ' ' + ck.quick : hot.length ? ' ' + ck.pressure(hot.map(function (k) { return ck.names[k]; }), hotUnk) : scanNote));
     emit(out);
   }
 
@@ -8492,7 +8514,8 @@
       out.pop();
     }
     // 下一步：CRIT、WARN 的领域，先 CRIT；命令来自 CHECK_NEXT，去重，L1 / L2 在前；压力大时 L3 的注明等缓解后再执行。从不自动执行
-    var press = PRESSURE_KEYS.some(function (k) { return stOf[k] === 'CRIT'; });
+    var pUse = PRESSURE_KEYS.filter(function (k) { return k in stOf && stOf[k] !== 'SKIP'; });   // 适用的几项全是 UNKNOWN 也算压力大（看不出）
+    var press = PRESSURE_KEYS.some(function (k) { return stOf[k] === 'CRIT'; }) || pUse.length > 0 && pUse.every(function (k) { return stOf[k] === 'UNKNOWN'; });
     var lvl = function (c0) { var mm = /^mt\.(\w+)\(/.exec(c0), e = mm && COST[mm[1]]; return e ? e[0] : 'L2'; };
     var nexts = [];
     ['CRIT', 'WARN'].forEach(function (sev) {
@@ -8517,6 +8540,24 @@
   // 每个命令压力大时怎么做（mt.help 里的说明，键见 pgAct）
   var PG_ACT = { check: 'skip', latency: 'quick', hot: 'oplog', bigops: 'oplog', elections: 'scan', explain: 'plan', explainLog: 'plan',
     colls: 'stop', desc: 'stop', bigdocs: 'stop', frag: 'stop', cache: 'stop', unusedIdx: 'stop', dupIdx: 'stop', ttl: 'stop', shards: 'stopAll', conns: 'enum' };
+  // 只看这个进程自己的命令：在 mongos 上放行时不用说“各分片没看”（mt.conns() 加 localOps 看的是这个 mongos 的客户端）
+  var PG_LOCAL = { conns: true };
+  // 哪些项在这里本来就没有（不适用），不算 UNKNOWN。实测（3.6～8.0.4）：
+  // mongos 只有 connections，8.0 起还有 globalLock.currentQueue，没有 wiredTiger 和票据；mongod 是 WiredTiger 时五项都有。
+  // mongos 拿不到版本时 queue 算 UNKNOWN；mongod 的引擎不是 wiredTiger / inMemory（比如 mmapv1）时没有缓存和票据
+  function pressureNa(ss, pr) {
+    var r = { keys: [], mongos: false, engine: null, queueVer: false };
+    if (!isDoc(ss)) return r;
+    if (/mongos/.test(String(ss.process || ''))) {
+      r.mongos = true;
+      r.keys = ['cacheUsed', 'cacheDirty', 'tickets'];
+      if (!pr.queue && ss.version != null && !verAtLeast(ss.version, 8, 0)) { r.keys.push('queue'); r.queueVer = true; }
+      return r;
+    }
+    var eng = isDoc(ss.storageEngine) ? ss.storageEngine.name : null;
+    if (eng && !/^(wiredTiger|inMemory)$/.test(String(eng))) { r.engine = String(eng); r.keys = ['cacheUsed', 'cacheDirty', 'tickets']; }
+    return r;
+  }
   // 每一项的值（百分比，queue 是个数）和显示的文字；serverStatus 里没有的项不出现
   function pressureOf(ss) {
     var r = {}, wt = isDoc(ss.wiredTiger) ? ss.wiredTiger : {}, wc = isDoc(wt.cache) ? wt.cache : null;
@@ -8564,16 +8605,28 @@
     var th;
     try { th = thEffective(o.thresholds); } catch (e) { fail(String(e.message).replace(/^mongotab: /, '')); }
     var pr = doc ? pressureOf(doc) : {}, crit = PRESSURE_KEYS.filter(function (x) { return pr[x] && pr[x].v >= th[x][1]; });
-    if (!why && !PRESSURE_KEYS.some(function (x) { return pr[x]; })) why = g.noFields;
-    if (!why && !crit.length) return true;
+    // 不适用的项（mongos、不是 WiredTiger 的引擎上本来就没有）不算 UNKNOWN；本应有却拿不到的才是 UNKNOWN
+    var na = pressureNa(doc, pr), use = PRESSURE_KEYS.filter(function (x) { return na.keys.indexOf(x) < 0; });
+    var miss = use.filter(function (x) { return !pr[x]; }), sep = cfg.lang === 'en' ? ', ' : '、';
+    if (!why && !use.some(function (x) { return pr[x]; })) why = g.noFields;
+    var scope = na.mongos ? g.mongosScope(na.keys, na.queueVer, !PG_LOCAL[k]) : na.keys.length ? g.engineScope(na.engine, na.keys) : null;
+    if (!why && !crit.length) {
+      // 放行：五项都拿到的 mongod 什么都不打；有拿不到的项、或者在 mongos 上（各分片没看），写明只查了哪些，不代表整体没问题
+      if (!miss.length && !(na.mongos && !PG_LOCAL[k])) return true;
+      var ok = { pressureGuard: g.pass(use.filter(function (x) { return pr[x]; }).map(function (x) { return x + ' ' + pr[x].text; }).join(sep)) };
+      if (miss.length) ok.unknown = g.unknownPass(miss);
+      if (scope) ok.scope = scope;
+      headOut(ok, Object.assign({}, o, { cols: null, exclude: null, maxCol: 0 }), out);
+      out.push('');
+      return true;
+    }
     var force = o.ignorePressure === true, head = {
-      pressureGuard: why || crit.map(function (x) { return g.crit(x, pr[x].text, th[x][1] + (CHECK_TH[x].u === '%' ? '%' : '')); }).join(cfg.lang === 'en' ? ', ' : '、'),
+      pressureGuard: why || crit.map(function (x) { return g.crit(x, pr[x].text, th[x][1] + (CHECK_TH[x].u === '%' ? '%' : '')); }).join(sep),
       requested: costText(k, req),
       executed: force ? g.forced : exe == null ? g.stop : typeof exe === 'string' ? exe : costText(k, exe)
     };
-    var miss = PRESSURE_KEYS.filter(function (x) { return !pr[x]; });
     if (miss.length && !why) head.unknown = g.unknown(miss);
-    if (doc && doc.process === 'mongos') head.scope = g.mongosScope;   // mongos 上看的只是它自己，各分片的压力看不到
+    if (scope && doc) head.scope = scope;   // mongos 上看的只是它自己，各分片的压力看不到
     if (!force) head.override = g.override;
     headOut(head, Object.assign({}, o, { cols: null, exclude: null, maxCol: 0 }), out);
     out.push('');

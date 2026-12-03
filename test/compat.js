@@ -2132,13 +2132,53 @@ run('pressure guard injected', function () {
   // 五项一项都拿不到：同样是 UNKNOWN
   out = capOut(function () { mt.frag('mtest', { _pressure: { ok: 1 }, showCmd: false }); });
   print(/^pressureGuard: UNKNOWN：serverStatus 里缓存、票据、锁队列、连接数一项都没有/.test(out) && /executed: 没有执行/.test(out) ? 'ok no fields' : out);
-  // 没有 CRIT 什么都不多打；阈值能调
-  out = capOut(function () { mt.frag('mtest', { _pressure: cache(500), showCmd: false }); mt.frag('mtest', { _pressure: cache(960), thresholds: { cacheUsed: [97, 99] }, showCmd: false }); });
+  // 五项都拿到、没有 CRIT：什么都不多打；阈值能调
+  var full = function (used) { var d = cache(used); d.wiredTiger.concurrentTransactions = { read: { out: 1, totalTickets: 128 }, write: { out: 0, totalTickets: 128 } }; d.globalLock = { currentQueue: { readers: 0, writers: 0 } }; d.connections = { current: 5, available: 95 }; d.process = 'mongod'; return d; };
+  out = capOut(function () { mt.frag('mtest', { _pressure: full(500), showCmd: false }); mt.frag('mtest', { _pressure: full(960), thresholds: { cacheUsed: [97, 99] }, showCmd: false }); });
   print(!/pressureGuard|压力保护/.test(out) && /\| orders /.test(out) ? 'ok quiet' : out);
+  // 放行但有本应有却拿不到的项：写明只查了哪几项，照样执行
+  out = capOut(function () { mt.frag('mtest', { _pressure: cache(500), showCmd: false }); });
+  print(/^pressureGuard: 没到 CRIT：cacheUsed 50\.0%、cacheDirty 0\.0%\n +unknown: tickets、queue、conns（拿不到，没算）：只查了其余几项，不代表实例的压力没问题\n/.test(out) &&
+    !/scope: /.test(out) && /\| orders /.test(out) ? 'ok pass unknown' : out);
+  // mongos：缓存、票据（8.0 之前还有锁队列）不适用，写在 scope 里，不算 unknown；放行也写明只看了这个 mongos
+  var ms = function (ver, cur, q) { var d = { process: 'mongos', version: ver, connections: { current: cur, available: 100 - cur } }; if (q) d.globalLock = { currentQueue: { readers: 0, writers: 0 } }; return d; };
+  var SC = '只看了这个 mongos 自己，没看各分片，而这个命令会经 mongos 发到各分片；mongos 上没有 ';
+  out = capOut(function () { mt.frag('mtest', { _pressure: ms('4.0.28', 5), showCmd: false }); });
+  print(/^pressureGuard: 没到 CRIT：conns 5 \/ 100 \(5\.0%\)\n/.test(out) && out.indexOf('\n        scope: ' + SC + 'cacheUsed、cacheDirty、tickets、queue（queue 8.0 起才有），这几项不适用\n') > 0 &&
+    !/unknown: /.test(out) && /\| orders /.test(out) ? 'ok mongos 4.0 pass' : out);
+  out = capOut(function () { mt.frag('mtest', { _pressure: ms('8.0.4', 5, true), showCmd: false }); });
+  print(/^pressureGuard: 没到 CRIT：queue readers 0, writers 0、conns 5 \/ 100 \(5\.0%\)\n/.test(out) && out.indexOf(SC + 'cacheUsed、cacheDirty、tickets，这几项不适用\n') > 0 && !/unknown: /.test(out) ? 'ok mongos 8.0 pass' : out);
+  out = capOut(function () { mt.frag('mtest', { _pressure: ms('8.0.4', 5), showCmd: false }); });
+  print(/\n +unknown: queue（拿不到，没算）：只查了其余几项/.test(out) ? 'ok mongos 8.0 no queue' : out);
+  out = capOut(function () { mt.frag('mtest', { _pressure: ms('4.0.28', 99), showCmd: false }); });
+  print(/^pressureGuard: conns 99 \/ 100 \(99\.0%\)（CRIT ≥ 95%）\n/.test(out) && /executed: 没有执行/.test(out) && !/unknown: /.test(out) && out.indexOf('scope: ' + SC + 'cacheUsed') > 0 ? 'ok mongos crit' : out);
+  // mt.conns() 加 localOps 看的就是这个 mongos：放行时不写 scope
+  out = capOut(function () { mt.conns({ _pressure: ms('4.0.28', 5), showCmd: false, limit: 1 }); });
+  print(!/pressureGuard|scope: 只看了/.test(out) ? 'ok conns local' : out);
+  // 不是 WiredTiger 的引擎（mmapv1）：缓存、票据不适用；放行不打，拦下时写在 scope 里
+  var mm = function (cur) { return { process: 'mongod', storageEngine: { name: 'mmapv1' }, globalLock: { currentQueue: { readers: 0, writers: 0 } }, connections: { current: cur, available: 100 - cur } }; };
+  out = capOut(function () { mt.frag('mtest', { _pressure: mm(5), showCmd: false }); });
+  print(!/pressureGuard/.test(out) && /\| orders /.test(out) ? 'ok engine quiet' : out);
+  out = capOut(function () { mt.frag('mtest', { _pressure: mm(99), showCmd: false }); });
+  print(/\n +scope: 存储引擎是 mmapv1，没有 cacheUsed、cacheDirty、tickets，这几项不适用\n/.test(out) && !/unknown: /.test(out) ? 'ok engine crit' : out);
   // desc / bigdocs 原有的 force 不绕过压力保护
   out = capOut(function () { mt.bigdocs(c, { _pressure: cache(960), force: true }); });
   print(/executed: 没有执行/.test(out) ? 'ok force is not ignorePressure' : out);
-}, ['ok 8.0', 'ok old', 'ok no check stops', 'ok no check degrades', 'ok no check forced', 'ok no fields', 'ok quiet', 'ok force is not ignorePressure']);
+}, ['ok 8.0', 'ok old', 'ok no check stops', 'ok no check degrades', 'ok no check forced', 'ok no fields', 'ok quiet', 'ok pass unknown', 'ok mongos 4.0 pass', 'ok mongos 8.0 pass',
+  'ok mongos 8.0 no queue', 'ok mongos crit', 'ok conns local', 'ok engine quiet', 'ok engine crit', 'ok force is not ignorePressure']);
+// mt.check() 自己的压力几项：serverStatus 里没有时是 UNKNOWN（以前锁队列、连接数按 0 算 OK，票据整行没有）；
+// 不是 WiredTiger 时缓存、票据是 SKIP；适用的几项全是 UNKNOWN 时看不出压力，和压力保护一样跳过逐个集合的检查
+run('mt.check missing pressure fields', function () {
+  var drop = function (ks) { return function (s) { ks.forEach(function (k) { var p = k.split('.'); if (p.length === 2) { if (s[p[0]]) delete s[p[0]][p[1]]; } else delete s[k]; }); return s; }; };
+  var row = function (out, name, st, val) { return new RegExp('\\| ' + name + ' +\\| ' + st + ' +\\| ' + val + ' +\\|').test(out); };
+  var out = capOut(function () { mt.check({ group: false, quick: true, showCmd: false, domain: 'concurrency,connections,storage', _ssMod: drop(['globalLock', 'connections', 'wiredTiger.concurrentTransactions', 'queues']) }); });
+  print(row(out, '读写并发票据', 'UNKNOWN', 'serverStatus 里没有 tickets') && row(out, '等锁队列', 'UNKNOWN', 'serverStatus 里没有 globalLock\\.currentQueue') &&
+    row(out, '连接数', 'UNKNOWN', 'serverStatus 里没有 connections') && row(out, '缓存使用率', 'OK', '[\\d.]+%.*') ? 'unknown, not OK' : out);
+  out = capOut(function () { mt.check({ group: false, quick: true, showCmd: false, domain: 'concurrency,storage', _ssMod: function (s) { delete s.wiredTiger; delete s.queues; s.storageEngine = { name: 'mmapv1' }; return s; } }); });
+  print(row(out, '缓存使用率', 'SKIP', '不是 WiredTiger') && row(out, '读写并发票据', 'SKIP', '不是 WiredTiger') && row(out, '等锁队列', 'OK', 'readers 0, writers 0') ? 'engine skip' : out);
+  out = capOut(function () { mt.check({ showCmd: false, maxCol: 0, domain: 'collections,concurrency,connections,storage', _ssMod: drop(['globalLock', 'connections', 'wiredTiger', 'queues']) }); });
+  print(/看不出服务器的压力（缓存使用率、缓存脏数据、读写并发票据、等锁队列、连接数 都是 UNKNOWN），没查/.test(out) && /跳过了逐个集合的检查/.test(out) && /检查不完整/.test(out) ? 'all unknown skips walk' : out);
+}, ['unknown, not OK', 'engine skip', 'all unknown skips walk']);
 run('mt.help pressure line', function () {
   var out = capOut(function () { mt.help('frag'); mt.help('hot'); });
   var ps = capOut(function () { mt.help('ps'); });
