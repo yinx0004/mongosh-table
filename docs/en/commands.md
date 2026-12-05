@@ -156,7 +156,7 @@ All of them:
 - **Commands that sample twice** (`mt.status()`, `mt.engine()`, `mt.qstats()`, `mt.cmdstats()`, `mt.top()`, `mt.hot()`, `mt.latency()`, `mt.flow()`): when the two samples came from different nodes (the shell reconnected to a new primary after a failover) or mongod restarted in between (`uptime` is less than the first one plus the time in between), the counters cannot be subtracted, so the cumulative values since startup from the second sample are shown instead, with the reason at the top; no negative or absurd rates. When a collection's counters went down (dropped and recreated), it is left out and named under the table. The legacy mongo shell does not reconnect after a mongod restart, so there it fails with a network error.
 - **Tell logical from disk sizes**: columns with `logical` in the name are the uncompressed data size (BSON), `disk` is what it actually takes on disk (compressed by WiredTiger), and `cached` is what it takes in the in-memory cache (uncompressed). The three can differ several times over for the same data.
 - **Need monitoring privileges**, such as the `clusterMonitor` role. Without them, or when `mt.repl()` / `mt.oplog()` runs on a standalone server, or `mt.slow()` / `mt.top()` / `mt.locks()` / `mt.cache()` on a mongos, they print a one-line explanation instead of throwing.
-- **Work in both the legacy mongo shell and mongosh**, tested in CI on a replica set for every version. Through a mongos, CI tests `mt.shards()`, `mt.balancer()` and `mt.pool()` (including a shard that cannot be reached), plus `mt.status()`, `mt.vars()`, `mt.mem()`, `mt.cursors()`, `mt.cmdstats()` and `mt.hot()` (they work) and `mt.check()`, `mt.engine()`, `mt.qstats()`, `mt.profile()`, `mt.rsconf()`, `mt.elections()` (they print a one-line explanation); the other commands are not tested through a mongos yet.
+- **Work in both the legacy mongo shell and mongosh**, tested in CI on a replica set for every version. Every command also runs once on a standalone, a replica set and a mongos to check [where commands run](#where-commands-run-runson); through a mongos, `mt.shards()`, `mt.balancer()`, `mt.pool()` (including a shard that cannot be reached), `mt.cursors()`, `mt.hot()` and others have more detailed checks.
 
 ## Cost levels: cost
 
@@ -171,6 +171,21 @@ The `cost` column of `mt.cmds()` and the Cost part of `mt.help('name')` show how
 | L4 | may scan widely | `mt.explain({analyze: true})` (runs the query), `mt.elections({history: true, hours: 0})` (scans the whole oplog) |
 
 Levels that change with an option are given in parentheses, such as `L2 (history L3)` or `L3 (quick L1)`.
+
+## Where commands run: runsOn
+
+The `runsOn` column of `mt.cmds()` and the "Runs on" part of `mt.help('name')` say where each command can run. On the wrong kind of server a command does not fail; it prints one line, for example "mt.slow() must run on a mongod (a replica set member or a standalone); this is a mongos. In a sharded cluster, connect to a member of each shard".
+
+| Label | Can run on | Commands |
+|---|---|---|
+| all | a standalone, a replica set member or a mongos | `mt.ps()`, `mt.cursors()`, `mt.latency()`, `mt.txns()`, `mt.hot()`, `mt.builds()`, `mt.explain()`, `mt.explainLog()`, `mt.logQuery()`, `mt.dbs()`, `mt.colls()`, `mt.frag()`, `mt.desc()`, `mt.bigdocs()`, `mt.idx()`, `mt.planCache()`, `mt.unusedIdx()`, `mt.dupIdx()`, `mt.ttl()`, `mt.concern()`, `mt.users()`, and, marked \*, `mt.status()`, `mt.host()`, `mt.mem()`, `mt.vars()`, `mt.cmdstats()`, `mt.conns()`, `mt.pool()`, `mt.log()` |
+| mongod | a standalone or a replica set member; not through mongos (in a sharded cluster, connect to a member of each shard) | `mt.check()`, `mt.engine()`, `mt.cache()`, `mt.top()`, `mt.locks()`, `mt.waits()`, `mt.conflicts()`, `mt.slow()`, `mt.profile()`, `mt.digest()`, `mt.qstats()`, `mt.bigops()` |
+| replica set | replica set members only; not a standalone or a mongos | `mt.repl()`, `mt.rsconf()`, `mt.elections()`, `mt.flow()`, `mt.initialSync()`, `mt.oplog()` |
+| mongos | a mongos (sharded cluster) only | `mt.shards()`, `mt.balancer()` |
+
+- **Marked \*: only that mongos itself.** On a mongos, `mt.status()`, `mt.host()`, `mt.mem()`, `mt.vars()`, `mt.cmdstats()` and `mt.log()` read the mongos process's own `serverStatus`, `hostInfo`, parameters and log; `mt.conns()` shows the clients of that mongos and `mt.pool()` its outgoing pools. None of them looks at the shards. The other commands marked all reach the shards or the whole cluster through mongos; see each command.
+- **Some parts have conditions.** `mt.hot()` has no per-collection write rates on a mongos; `mt.hot({history: true})` reads the oplog, so that part does not run on a standalone or a mongos, and `mt.bigops({history: true})` likewise on a standalone; the rest runs. On a standalone, `mt.check()` marks the replication checks SKIP.
+- **Checked in CI.** Every command runs once on a real standalone (`test/auth.sh`), replica set (`test/run.sh`) and mongos (`test/shard.sh`). Going by the labels in `mt.cmds()`, a command that does not apply must be refused, and one that applies must not be.
 
 ## Pressure guard
 

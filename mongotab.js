@@ -261,6 +261,7 @@
       slSkip: 'profiler 的设置没查（{0}）：4.4 之前 profile 命令要拿库锁，库上有占着写锁的操作或者没提交的事务时会让这个库的写入排队；下面的慢查询照常列出',
       psHidden: function (all) { return all ? '，去掉 $currentOp 自己' : '，去掉 $currentOp 自己、内部线程和驱动心跳的长轮询'; },
       onMongos: '{0} 要连到副本集成员上执行，当前连的是 mongos',
+      onMongosD: '{0} 要连到 mongod（副本集成员或单机）上执行，当前连的是 mongos；分片集群里连到各分片的成员上',
       notRs: '{0} 只适用于副本集，当前是单机（standalone）',
       needColl: "mt.idx() 需要集合名，例如 mt.idx('orders')、mt.idx('shop.orders') 或 mt.idx(db.orders)",
       noColl: '集合 {0} 不存在',
@@ -817,10 +818,15 @@
         enum: '有 CRIT 时只显示表头，不枚举连接（默认和 {all: true} 都一样）；{ignorePressure: true} 照样枚举'
       },
       costLv: { L0: '纯客户端处理', L1: '实例级的轻量状态命令', L2: '有界的诊断读取', L3: '开销较高，有上限', L4: '可能大范围扫描' },
+      topoCell: { all: '全部', mongod: 'mongod', rs: '副本集', mongos: 'mongos' },
+      topoLegend: 'runsOn 是能连到哪里执行：全部 = 单机、副本集成员、mongos 都可以；mongod = 单机或副本集成员，不能经 mongos（分片集群里连到各分片的成员上）；副本集 = 只能连副本集成员；mongos = 只能连 mongos。带 * 的在 mongos 上只看这个 mongos 进程本身',
+      topoHelp: { all: '全部：单机、副本集成员、mongos 都可以', mongod: 'mongod：单机或副本集成员；不能经 mongos，分片集群里连到各分片的成员上', rs: '副本集：只能连副本集成员；单机和 mongos 上不执行，分片集群里连到各分片的成员上', mongos: 'mongos：只能连 mongos（分片集群）' },
+      topoLocal: '在 mongos 上只看这个 mongos 进程本身，不看各分片',
+      topoNote: { hot: '在 mongos 上没有各集合的写入速率；{history: true} 要读 oplog，单机和 mongos 上这一部分不执行', bigops: '{history: true} 要读 oplog，单机上这一部分不执行', check: '单机上复制那一组是 SKIP' },
       cmdsNote: '都可以加 t() 的选项，如 {cols: ...}、{vertical: true}；mt.config({showCmd: false}) 不打印原生命令',
       cmdsMore: "mt.help('ps') 看某个命令的详细用法、选项和输出的每一列",
       groups: { run: '运行状态', query: '慢查询和执行计划', store: '存储和索引', repl: '复制' },
-      hd: { usage: '用法：', opts: '选项：', cost: '开销：', costDefault: '默认', pressure: '压力大时', out: '输出：', notes: '说明：', see: '另见：', common: '都可以加 t() 的选项（cols、exclude、limit、vertical、table、tz...）；mt.config({showCmd: false}) 不打印原生命令' },
+      hd: { usage: '用法：', opts: '选项：', topo: '适用：', cost: '开销：', costDefault: '默认', pressure: '压力大时', out: '输出：', notes: '说明：', see: '另见：', common: '都可以加 t() 的选项（cols、exclude、limit、vertical、table、tz...）；mt.config({showCmd: false}) 不打印原生命令' },
       noHelp: '没有叫 {0} 的命令。可以看：{1|、}',
       loaded: 'MongoTab {0} 已加载：t(x) 表格 / g(x) 竖排 / mt.help()   时区 {1}',
       skipped: function (names) {
@@ -1037,6 +1043,7 @@
       slSkip: 'profiler settings not read ({0}): before 4.4 the profile command takes a database lock, and while an operation or an open transaction holds a write lock on the database it makes the writes to that database queue; the slow operations below are listed as usual',
       psHidden: function (all) { return all ? ', without $currentOp itself' : ', without $currentOp itself, internal threads and driver heartbeat long-polls'; },
       onMongos: '{0} must run on a replica set member; this is a mongos',
+      onMongosD: '{0} must run on a mongod (a replica set member or a standalone); this is a mongos. In a sharded cluster, connect to a member of each shard',
       notRs: '{0} only works on a replica set; this is a standalone server',
       needColl: "mt.idx() needs a collection, e.g. mt.idx('orders'), mt.idx('shop.orders') or mt.idx(db.orders)",
       noColl: 'collection {0} does not exist',
@@ -1589,10 +1596,15 @@
         enum: 'with anything CRIT, only the header is shown and connections are not enumerated (with or without {all: true}); {ignorePressure: true} enumerates anyway'
       },
       costLv: { L0: 'client-side only', L1: 'light server-level status', L2: 'bounded diagnostic reads', L3: 'heavier, with limits', L4: 'may scan widely' },
+      topoCell: { all: 'all', mongod: 'mongod', rs: 'replica set', mongos: 'mongos' },
+      topoLegend: 'runsOn is where the command can run: all = a standalone, a replica set member or a mongos; mongod = a standalone or a replica set member, not through mongos (in a sharded cluster, connect to a member of each shard); replica set = replica set members only; mongos = mongos only. Marked *: on a mongos it sees only that mongos process itself',
+      topoHelp: { all: 'all: a standalone, a replica set member or a mongos', mongod: 'mongod: a standalone or a replica set member; not through mongos (in a sharded cluster, connect to a member of each shard)', rs: 'replica set: replica set members only; it does not run on a standalone or a mongos (in a sharded cluster, connect to a member of each shard)', mongos: 'mongos: a mongos (sharded cluster) only' },
+      topoLocal: 'on a mongos it sees only that mongos process itself, not the shards',
+      topoNote: { hot: 'on a mongos there are no per-collection write rates; {history: true} reads the oplog, so that part does not run on a standalone or a mongos', bigops: '{history: true} reads the oplog, so that part does not run on a standalone', check: 'on a standalone the replication checks are SKIP' },
       cmdsNote: 'All accept t() options such as {cols: ...} or {vertical: true}; mt.config({showCmd: false}) hides the native command',
       cmdsMore: "mt.help('ps') shows the detailed usage, options and output columns of one command",
       groups: { run: 'Server activity', query: 'Slow queries and plans', store: 'Storage and indexes', repl: 'Replication' },
-      hd: { usage: 'Usage:', opts: 'Options:', cost: 'Cost:', costDefault: 'default', pressure: 'under pressure', out: 'Output:', notes: 'Notes:', see: 'See also:', common: 'All take t() options (cols, exclude, limit, vertical, table, tz...); mt.config({showCmd: false}) hides the native command' },
+      hd: { usage: 'Usage:', opts: 'Options:', topo: 'Runs on:', cost: 'Cost:', costDefault: 'default', pressure: 'under pressure', out: 'Output:', notes: 'Notes:', see: 'See also:', common: 'All take t() options (cols, exclude, limit, vertical, table, tz...); mt.config({showCmd: false}) hides the native command' },
       noHelp: 'No command named {0}. Available: {1|, }',
       loaded: 'MongoTab {0} loaded: t(x) table / g(x) vertical / mt.help()   time zone {1}',
       skipped: function (names) {
@@ -4621,7 +4633,7 @@
     emit(out);
   }
 
-  function notMongos(name) { if (helloDoc(admin()).msg === 'isdbgrid') fail(M().onMongos(name)); }
+  function notMongos(name) { if (helloDoc(admin()).msg === 'isdbgrid') fail(M().onMongosD(name)); }
   function nsMatch(x, ns) { return !ns || x === ns || String(x || '').indexOf(ns + '.') === 0; }
 
   // sort：'desc'（默认）/ 'asc' / 'ms'，或直接给排序文档
@@ -8777,6 +8789,21 @@
     return true;
   }
   // mt.cmds()：按类别分组；mt.cmds('ps') 和 mt.help('ps') 一样，看一个命令的详细帮助
+  // ─── 适用的部署（mt.cmds() 的 runsOn 列、mt.help() 的“适用”）：all 单机、副本集成员、mongos 都可以；
+  // mongod 单机或副本集成员（命令里是 notMongos()）；rs 只有副本集成员（ensureRs()）；mongos 只有 mongos（shNotMongos）。
+  // 改了命令里的检查要跟着改这里：test/lib.js 的 topoCheck() 在真实的单机（auth.sh）、副本集（run.sh）、mongos（shard.sh）上逐个核对
+  var TOPO = {
+    ps: 'all', cursors: 'all', latency: 'all', txns: 'all', concern: 'all', vars: 'all', cmdstats: 'all', dbs: 'all', colls: 'all', frag: 'all',
+    desc: 'all', bigdocs: 'all', idx: 'all', planCache: 'all', explain: 'all', explainLog: 'all', logQuery: 'all', builds: 'all', unusedIdx: 'all',
+    dupIdx: 'all', conns: 'all', users: 'all', pool: 'all', status: 'all', host: 'all', mem: 'all', ttl: 'all', log: 'all', hot: 'all',
+    slow: 'mongod', top: 'mongod', locks: 'mongod', waits: 'mongod', conflicts: 'mongod', engine: 'mongod', qstats: 'mongod', digest: 'mongod',
+    bigops: 'mongod', profile: 'mongod', check: 'mongod', cache: 'mongod',
+    repl: 'rs', rsconf: 'rs', elections: 'rs', flow: 'rs', initialSync: 'rs', oplog: 'rs',
+    shards: 'mongos', balancer: 'mongos'
+  };
+  // 在 mongos 上只看这个 mongos 进程本身的（serverStatus、hostInfo、getLog、connPoolStats、getParameter、localOps）
+  var TOPO_LOCAL = { conns: true, status: true, host: true, mem: true, log: true, cmdstats: true, pool: true, vars: true };
+  function topoCell(k) { return TOPO[k] ? M().topoCell[TOPO[k]] + (TOPO_LOCAL[k] ? '*' : '') : ''; }
   var CMD_GROUPS = [
     ['run', ['check', 'status', 'engine', 'host', 'mem', 'vars', 'ps', 'cursors', 'conns', 'pool', 'users', 'locks', 'waits', 'conflicts', 'hot', 'txns', 'top', 'latency', 'builds']],
     ['query', ['slow', 'profile', 'digest', 'qstats', 'cmdstats', 'bigops', 'log', 'explain', 'explainLog', 'logQuery', 'planCache']],
@@ -8792,11 +8819,11 @@
       var g = CMD_GROUPS[j], gi = j;
       if (gi) out.push('');
       out.push(paint(o, CYAN, '── ' + m.groups[g[0]] + ' ──'));
-      var rows = g[1].map(function (k) { return { command: sig[k][0], cost: costCell(k), mysql: sig[k][1], description: m.cmdDesc[k] }; });
+      var rows = g[1].map(function (k) { return { command: sig[k][0], cost: costCell(k), runsOn: topoCell(k), mysql: sig[k][1], description: m.cmdDesc[k] }; });
       renderRows(rows, o, out, false, rows.length);
       out.pop();   // 去掉 "N rows in set"
     }
-    out.push('', m.costLegend, m.cmdsNote, m.cmdsMore);
+    out.push('', m.costLegend, m.topoLegend, m.cmdsNote, m.cmdsMore);
     emit(out);
   }
   function cmdHelp(name) {
@@ -8819,6 +8846,12 @@
     out.push(paint(o, CYAN, m.hd.usage));
     pad(h.u, '// ');
     if (h.o.length) { out.push('', paint(o, CYAN, m.hd.opts)); pad(h.o, ''); }
+    // 适用的部署
+    if (TOPO[hit]) {
+      out.push('', paint(o, CYAN, m.hd.topo));
+      out.push('  ' + m.topoHelp[TOPO[hit]] + (TOPO_LOCAL[hit] ? (lang === 'zh' ? '；' : '; ') + m.topoLocal : ''));
+      if (m.topoNote[hit]) out.push('  ' + m.topoNote[hit]);
+    }
     // 开销等级：这个命令默认的，以及加了哪些选项会变
     var cst = COST[hit];
     if (cst) {

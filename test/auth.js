@@ -30,4 +30,6 @@ run('auth: mt.users without viewUser', function () {
   try { mt.users(); } finally { db = saved; }   // eslint-disable-line no-global-assign
 }, ['mongotab: 没有查看用户的权限（usersInfo）']);
 
+// mt.cmds() 里的 runsOn 和实际行为对得上（test/lib.js 的 topoCheck）
+run('topology labels: standalone', function () { topoCheck('standalone', 'zh'); }, ['topology labels match on standalone']);
 finish();

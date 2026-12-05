@@ -74,81 +74,81 @@ Options, time zones, CSV, display conventions and environment variables are in [
 
 ## Commands
 
-All read-only. Each prints the MongoDB command it actually runs first and takes the same options as `t()`; what they all share is in [For DBAs](docs/en/commands.md). "Cost" is how much work the command does on the server; see the next section.
+All read-only. Each prints the MongoDB command it actually runs first and takes the same options as `t()`; what they all share is in [For DBAs](docs/en/commands.md). "Cost" is how much work the command does on the server; see the next section. "Runs on" is where it can run: all = a standalone, a replica set member or a mongos; mongod = a standalone or a replica set member, not through mongos; marked \* = on a mongos it sees only that mongos itself. See [Where commands run](docs/en/commands.md#where-commands-run-runson).
 
 **[Server activity](docs/en/activity.md)**
 
-| Command | What it shows | Cost |
-|---|---|---|
-| [`mt.check()`](docs/en/activity.md#mtcheck-health-check) | health check | L3 (quick L2) |
-| [`mt.ps()`](docs/en/activity.md#mtps-running-operations) | running operations | L2 |
-| [`mt.cursors()`](docs/en/activity.md#mtcursors-open-cursors) | open cursors | L2 |
-| [`mt.top()`](docs/en/activity.md#mttop-time-per-collection) | time per collection | L1 |
-| [`mt.latency()`](docs/en/activity.md#mtlatency-read--write-latency) | read / write latency | L3 (quick L1) |
-| [`mt.locks()`](docs/en/activity.md#mtlocks-lock-waits) | lock waits | L2 |
-| [`mt.waits()`](docs/en/activity.md#mtwaits-every-kind-of-wait) | every kind of wait | L2 |
-| [`mt.conflicts()`](docs/en/activity.md#mtconflicts-write-conflicts) | write conflicts | L2 |
-| [`mt.hot()`](docs/en/activity.md#mthot-hot-spots) | hot spots | L2 (history L3) |
-| [`mt.txns()`](docs/en/activity.md#mttxns-open-transactions) | open transactions | L2 |
+| Command | What it shows | Cost | Runs on |
+|---|---|---|---|
+| [`mt.check()`](docs/en/activity.md#mtcheck-health-check) | health check | L3 (quick L2) | mongod |
+| [`mt.ps()`](docs/en/activity.md#mtps-running-operations) | running operations | L2 | all |
+| [`mt.cursors()`](docs/en/activity.md#mtcursors-open-cursors) | open cursors | L2 | all |
+| [`mt.top()`](docs/en/activity.md#mttop-time-per-collection) | time per collection | L1 | mongod |
+| [`mt.latency()`](docs/en/activity.md#mtlatency-read--write-latency) | read / write latency | L3 (quick L1) | all |
+| [`mt.locks()`](docs/en/activity.md#mtlocks-lock-waits) | lock waits | L2 | mongod |
+| [`mt.waits()`](docs/en/activity.md#mtwaits-every-kind-of-wait) | every kind of wait | L2 | mongod |
+| [`mt.conflicts()`](docs/en/activity.md#mtconflicts-write-conflicts) | write conflicts | L2 | mongod |
+| [`mt.hot()`](docs/en/activity.md#mthot-hot-spots) | hot spots | L2 (history L3) | all |
+| [`mt.txns()`](docs/en/activity.md#mttxns-open-transactions) | open transactions | L2 | all |
 
 **[Slow queries and plans](docs/en/queries.md)**
 
-| Command | What it shows | Cost |
-|---|---|---|
-| [`mt.slow()`](docs/en/queries.md#mtslow-slow-queries) | slow queries | L2 |
-| [`mt.profile()`](docs/en/queries.md#mtprofile-profiler-settings) | profiler settings | L2 |
-| [`mt.digest()`](docs/en/queries.md#mtdigest-slow-operation-digest) | slow operation digest | L2 |
-| [`mt.qstats()`](docs/en/queries.md#mtqstats-query-efficiency) | query efficiency | L1 |
-| [`mt.cmdstats()`](docs/en/queries.md#mtcmdstats-command-breakdown) | command breakdown | L1 |
-| [`mt.bigops()`](docs/en/queries.md#mtbigops-reads-and-writes-that-move-a-lot-of-data) | reads and writes that move a lot of data | L2 (history L3) |
-| [`mt.explain()`](docs/en/queries.md#mtexplain-query-plans) | query plans | L2 (analyze L4) |
-| [`mt.explainLog()`](docs/en/queries.md#mtexplainlog-explain-a-query-from-a-slow-log) | explain a query from a slow log | L2 (analyze L4) |
-| [`mt.logQuery()`](docs/en/queries.md#mtlogquery-turn-a-slow-log-query-into-a-statement) | turn a slow-log query into a statement | L0 |
-| [`mt.planCache()`](docs/en/queries.md#mtplancache-plan-cache) | plan cache | L2 |
+| Command | What it shows | Cost | Runs on |
+|---|---|---|---|
+| [`mt.slow()`](docs/en/queries.md#mtslow-slow-queries) | slow queries | L2 | mongod |
+| [`mt.profile()`](docs/en/queries.md#mtprofile-profiler-settings) | profiler settings | L2 | mongod |
+| [`mt.digest()`](docs/en/queries.md#mtdigest-slow-operation-digest) | slow operation digest | L2 | mongod |
+| [`mt.qstats()`](docs/en/queries.md#mtqstats-query-efficiency) | query efficiency | L1 | mongod |
+| [`mt.cmdstats()`](docs/en/queries.md#mtcmdstats-command-breakdown) | command breakdown | L1 | all\* |
+| [`mt.bigops()`](docs/en/queries.md#mtbigops-reads-and-writes-that-move-a-lot-of-data) | reads and writes that move a lot of data | L2 (history L3) | mongod |
+| [`mt.explain()`](docs/en/queries.md#mtexplain-query-plans) | query plans | L2 (analyze L4) | all |
+| [`mt.explainLog()`](docs/en/queries.md#mtexplainlog-explain-a-query-from-a-slow-log) | explain a query from a slow log | L2 (analyze L4) | all |
+| [`mt.logQuery()`](docs/en/queries.md#mtlogquery-turn-a-slow-log-query-into-a-statement) | turn a slow-log query into a statement | L0 | all |
+| [`mt.planCache()`](docs/en/queries.md#mtplancache-plan-cache) | plan cache | L2 | all |
 
 **[Replication and sharding](docs/en/replication.md)**
 
-| Command | What it shows | Cost |
-|---|---|---|
-| [`mt.repl()`](docs/en/replication.md#mtrepl-replica-set-status) | replica set status | L2 |
-| [`mt.rsconf()`](docs/en/replication.md#mtrsconf-replica-set-configuration) | replica set configuration | L1 |
-| [`mt.elections()`](docs/en/replication.md#mtelections-elections-and-primary-changes) | elections and primary changes | L2 (history L3, history, hours: 0 L4) |
-| [`mt.concern()`](docs/en/replication.md#mtconcern-read-and-write-concern-at-each-level) | read and write concern at each level | L2 |
-| [`mt.flow()`](docs/en/replication.md#mtflow-flow-control) | flow control | L2 |
-| [`mt.initialSync()`](docs/en/replication.md#mtinitialsync-initial-sync-progress) | initial sync progress | L2 |
-| [`mt.oplog()`](docs/en/replication.md#mtoplog-oplog-window) | oplog window | L2 |
-| [`mt.shards()`](docs/en/replication.md#mtshards-sharded-cluster) | sharded cluster | L3 ('db' L2) |
-| [`mt.balancer()`](docs/en/replication.md#mtbalancer-balancer-and-chunk-migrations) | balancer and chunk migrations | L2 |
+| Command | What it shows | Cost | Runs on |
+|---|---|---|---|
+| [`mt.repl()`](docs/en/replication.md#mtrepl-replica-set-status) | replica set status | L2 | replica set |
+| [`mt.rsconf()`](docs/en/replication.md#mtrsconf-replica-set-configuration) | replica set configuration | L1 | replica set |
+| [`mt.elections()`](docs/en/replication.md#mtelections-elections-and-primary-changes) | elections and primary changes | L2 (history L3, history, hours: 0 L4) | replica set |
+| [`mt.concern()`](docs/en/replication.md#mtconcern-read-and-write-concern-at-each-level) | read and write concern at each level | L2 | all |
+| [`mt.flow()`](docs/en/replication.md#mtflow-flow-control) | flow control | L2 | replica set |
+| [`mt.initialSync()`](docs/en/replication.md#mtinitialsync-initial-sync-progress) | initial sync progress | L2 | replica set |
+| [`mt.oplog()`](docs/en/replication.md#mtoplog-oplog-window) | oplog window | L2 | replica set |
+| [`mt.shards()`](docs/en/replication.md#mtshards-sharded-cluster) | sharded cluster | L3 ('db' L2) | mongos |
+| [`mt.balancer()`](docs/en/replication.md#mtbalancer-balancer-and-chunk-migrations) | balancer and chunk migrations | L2 | mongos |
 
 **[Storage, indexes and memory](docs/en/storage.md)**
 
-| Command | What it shows | Cost |
-|---|---|---|
-| [`mt.dbs()`](docs/en/storage.md#mtdbs-database-sizes) | database sizes | L2 |
-| [`mt.colls()`](docs/en/storage.md#mtcolls-collection-sizes) | collection sizes | L3 |
-| [`mt.desc()`](docs/en/storage.md#mtdesc-field-structure-of-a-collection) | field structure of a collection | L3 |
-| [`mt.bigdocs()`](docs/en/storage.md#mtbigdocs-large-documents-in-a-collection) | large documents in a collection | L3 |
-| [`mt.frag()`](docs/en/storage.md#mtfrag-reusable-disk-space) | reusable disk space | L3 |
-| [`mt.idx()`](docs/en/storage.md#mtidx-indexes) | indexes | L2 |
-| [`mt.unusedIdx()`](docs/en/storage.md#mtunusedidx-unused-indexes) | unused indexes | L3 |
-| [`mt.dupIdx()`](docs/en/storage.md#mtdupidx-redundant-indexes) | redundant indexes | L3 |
-| [`mt.builds()`](docs/en/storage.md#mtbuilds-index-builds-in-progress) | index builds in progress | L2 |
-| [`mt.ttl()`](docs/en/storage.md#mtttl-ttl-indexes) | TTL indexes | L3 |
-| [`mt.engine()`](docs/en/storage.md#mtengine-storage-engine-status) | storage engine status | L1 |
-| [`mt.mem()`](docs/en/storage.md#mtmem-where-memory-goes) | where memory goes | L1 |
-| [`mt.cache()`](docs/en/storage.md#mtcache-what-is-in-the-cache) | what is in the cache | L3 |
+| Command | What it shows | Cost | Runs on |
+|---|---|---|---|
+| [`mt.dbs()`](docs/en/storage.md#mtdbs-database-sizes) | database sizes | L2 | all |
+| [`mt.colls()`](docs/en/storage.md#mtcolls-collection-sizes) | collection sizes | L3 | all |
+| [`mt.desc()`](docs/en/storage.md#mtdesc-field-structure-of-a-collection) | field structure of a collection | L3 | all |
+| [`mt.bigdocs()`](docs/en/storage.md#mtbigdocs-large-documents-in-a-collection) | large documents in a collection | L3 | all |
+| [`mt.frag()`](docs/en/storage.md#mtfrag-reusable-disk-space) | reusable disk space | L3 | all |
+| [`mt.idx()`](docs/en/storage.md#mtidx-indexes) | indexes | L2 | all |
+| [`mt.unusedIdx()`](docs/en/storage.md#mtunusedidx-unused-indexes) | unused indexes | L3 | all |
+| [`mt.dupIdx()`](docs/en/storage.md#mtdupidx-redundant-indexes) | redundant indexes | L3 | all |
+| [`mt.builds()`](docs/en/storage.md#mtbuilds-index-builds-in-progress) | index builds in progress | L2 | all |
+| [`mt.ttl()`](docs/en/storage.md#mtttl-ttl-indexes) | TTL indexes | L3 | all |
+| [`mt.engine()`](docs/en/storage.md#mtengine-storage-engine-status) | storage engine status | L1 | mongod |
+| [`mt.mem()`](docs/en/storage.md#mtmem-where-memory-goes) | where memory goes | L1 | all\* |
+| [`mt.cache()`](docs/en/storage.md#mtcache-what-is-in-the-cache) | what is in the cache | L3 | mongod |
 
 **[Instance, connections and users](docs/en/server.md)**
 
-| Command | What it shows | Cost |
-|---|---|---|
-| [`mt.status()`](docs/en/server.md#mtstatus-key-metrics) | key metrics | L1 |
-| [`mt.host()`](docs/en/server.md#mthost-machine-and-process-information) | machine and process information | L1 |
-| [`mt.vars()`](docs/en/server.md#mtvars-runtime-parameters) | runtime parameters | L1 |
-| [`mt.conns()`](docs/en/server.md#mtconns-where-connections-come-from) | where connections come from | L2 (all L3) |
-| [`mt.pool()`](docs/en/server.md#mtpool-outgoing-connection-pools) | outgoing connection pools | L1 |
-| [`mt.users()`](docs/en/server.md#mtusers-users-and-custom-roles) | users and custom roles | L2 |
-| [`mt.log()`](docs/en/server.md#mtlog-recent-log-lines) | recent log lines | L2 |
+| Command | What it shows | Cost | Runs on |
+|---|---|---|---|
+| [`mt.status()`](docs/en/server.md#mtstatus-key-metrics) | key metrics | L1 | all\* |
+| [`mt.host()`](docs/en/server.md#mthost-machine-and-process-information) | machine and process information | L1 | all\* |
+| [`mt.vars()`](docs/en/server.md#mtvars-runtime-parameters) | runtime parameters | L1 | all\* |
+| [`mt.conns()`](docs/en/server.md#mtconns-where-connections-come-from) | where connections come from | L2 (all L3) | all\* |
+| [`mt.pool()`](docs/en/server.md#mtpool-outgoing-connection-pools) | outgoing connection pools | L1 | all\* |
+| [`mt.users()`](docs/en/server.md#mtusers-users-and-custom-roles) | users and custom roles | L2 | all |
+| [`mt.log()`](docs/en/server.md#mtlog-recent-log-lines) | recent log lines | L2 | all\* |
 
 ## Production safeguards
 
