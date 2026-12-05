@@ -26,4 +26,12 @@ run('sh3 down: mt.pool', function () {
   print(/注意：副本集 sh3 没有主节点/.test(out) ? 'no primary note' : out);
 }, ['sh3 unreachable', 'sh1 still primary', 'down note', 'no primary note']);
 
+// mt.check()：sh3 连不上是 CRIT，下一步是 mt.pool()、mt.shards()
+run('sh3 down: mt.check', function () {
+  var out = capOut(function () { mt.check({ showCmd: false, maxCol: 0 }); });
+  print(/\| 分片 +\| CRIT +\| 3 个分片：sh3 都连不上 /.test(out) ? 'shards crit' : out);
+  print(/\| 配置服务器 +\| OK /.test(out) ? 'cfg ok' : out);
+  print(out.indexOf('分片集群（CRIT）：mt.pool()，mt.shards()') >= 0 ? 'next' : out);
+}, ['shards crit', 'cfg ok', 'next']);
+
 finish();

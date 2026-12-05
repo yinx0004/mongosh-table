@@ -44,6 +44,7 @@ mt.config({checkThresholds: {longOps: [600, 3600]}})      // 改本会话的默�
 
 | 领域（`domain`） | 检查项 | 有问题时下一步看 |
 |---|---|---|
+| 分片集群 `sharding`（只在 mongos 上） | 配置服务器、分片、路由表刷新、其他 mongos、均衡器 | `mt.pool()`、`mt.shards()`、`mt.log()`、`mt.status()`、`mt.balancer()` |
 | 并发 `concurrency` | 写入被锁、读写并发票据、等锁队列、长时间运行的操作、等锁的操作、正在建的索引 | `mt.ps()`、`mt.locks()`、`mt.waits()`、`mt.builds()` |
 | 连接 `connections` | 连接数 | `mt.conns()` |
 | 事务 `transactions` | 长事务 | `mt.txns()` |
@@ -110,7 +111,7 @@ CRIT 1，WARN 6，OK 13，INFO 2 （逐个集合的检查：3/3 个集合）
 
 - 某一项查不了（比如没有权限）只把这一项标成 UNKNOWN，写上原因，其他项照常检查。
 - 逐库 / 逐集合的检查（profiler、TTL 超期、冗余索引、没被用过的索引、可回收空间）有一部分失败时：没发现问题也不报 OK，而是 UNKNOWN，value 写“查了 40/42 个集合，2 个失败”，advice 写第一个失败的集合和原因；有发现时照常 WARN，value 后面附上覆盖情况。列不出库（`listDatabases` 失败）时这几项都是 UNKNOWN。
-- SKIP 只表示不适用：单机上副本集相关的几项、存储引擎不是 WiredTiger 时的缓存两项。只能连 mongod，在 mongos 上只打印一行说明。
+- SKIP 只表示不适用：单机上副本集相关的几项、存储引擎不是 WiredTiger 时的缓存两项。连的是 mongos 时检查的东西不一样，见下面的[在 mongos 上](#在-mongos-上)。
 - `{issues: true}` 显示 WARN、CRIT 和 UNKNOWN。
 - **领域的状态**取组内最坏的（CRIT > WARN > UNKNOWN > INFO > OK > SKIP）；组内有 UNKNOWN 或 SKIP 时，`detail` 另外写数量和原因，WARN 不会盖住 UNKNOWN。集合领域还写集合遍历查了几个集合，和检查项的个数分开。
 - **下一步**只列 CRIT、WARN 的领域，先 CRIT；命令按检查项写死在一张表里（上表最后一列），都是只读的诊断命令，L1 / L2 的在前；压力保护触发时 L3 的命令注明等压力缓解后再执行。会改东西的操作（`db.fsyncUnlock()`、`setParameter` 等）只在 `advice` 列里，带着前提，不进下一步。MongoTab 从不自动执行这些命令。
@@ -128,6 +129,70 @@ CRIT 1，WARN 6，OK 13，INFO 2 （逐个集合的检查：3/3 个集合）
 - 阈值可以改：`mt.check({thresholds: {...}})` 只改这一次；`mt.config({checkThresholds: {...}})` 改本会话的默认值，重新 `load()` 会恢复。键见上表的“阈值键”，有 CRIT 的写 `[WARN, CRIT]`，只有 WARN 的写一个数；`oplog` 越低越坏，WARN 要大于等于 CRIT，其余 WARN 不能大于 CRIT；百分比不能超过 100。`mt.help('check')` 列出全部键、默认值和本会话改过的值。
 - `mt.config({checkThresholds: ...})` 按键合并：再设一次只改给出的键，某个键给 `null` 恢复默认，`checkThresholds: null` 全部恢复。改过的阈值会列在结果最后一行之前，比如 `改过的阈值：lag 30 / 300 秒，oplog 48 / 6 小时`。
 - 值不对（没有这个键、个数不对、顺序反了、不是数字）时只打印一行说明，不跑检查。
+
+### 在 mongos 上
+
+连到 mongos 时，`mt.check()` 只看这个 mongos 和它看到的集群：配置服务器、各分片能不能连上，路由表的刷新，其他 mongos 还在不在，均衡器。不进各分片：存储引擎、复制、集合、FCV、TTL 线程、profiler 这些 mongod 才有的项不出现，要连到各分片的主节点上再跑一次 `mt.check()`。
+
+| 检查项 | 依据 | WARN | CRIT | 阈值键 |
+|---|---|---|---|---|
+| 配置服务器 | `connPoolStats` 里配置服务器那个副本集的成员（复制集监视器看到的）；`serverStatus` 的 `lastSeenConfigServerOpTime` 落后本机时间多久 | 有成员连不上；或落后 ≥ 30 秒 | 没有主节点或都连不上；或落后 ≥ 120 秒 | `cfgLag`（秒） |
+| 分片 | `listShards` 的每个分片，在 `connPoolStats` 里对应的副本集 | 有成员连不上（主节点正常） | 某个分片没有主节点或都连不上 | |
+| 路由表刷新 | `shardingStatistics.catalogCache` | INFO：正在刷新，或启动以来有刷新失败 | | |
+| 其他 mongos | `config.mongos` 的 `ping`（每个 mongos 每 10 秒写一次） | 24 小时以内 ping 过、但超过 1 分钟没 ping 了；还在 ping 的 mongos 版本不一致 | | |
+| 均衡器 | `balancerStatus` | INFO：没开（`off`） | | |
+| 长时间运行的操作、长事务 | `$currentOp {localOps: true}`：只看这个 mongos 上的请求和经它开的事务 | 同上表 | 同上表 | `longOps`、`txns` |
+| 连接数、启动警告 | 同上表 | | | |
+
+下面是 MongoDB 8.0 的分片集群，`sh2` 停了，另一个 mongos 也停了一分多钟：
+
+```
+> mt.check()
+-- serverStatus, connPoolStats, getLog, $currentOp {localOps: true}; config servers: listShards, config.mongos, balancerStatus
+   host: mongos1
+version: 8.0.4
+   role: mongos
+ uptime: 1m 44s
+mongos 上只看这个 mongos 自己，以及它连到的配置服务器、各分片能不能连上，不进各分片；存储引擎、复制、集合、FCV、TTL 线程、profiler 要连到各分片的主节点上用 mt.check() 看
++----------+------------------+--------+------------------------------------------------------------------+----------------------------------------+
+| domain   | check            | status | value                                                            | advice                                 |
++----------+------------------+--------+------------------------------------------------------------------+----------------------------------------+
+| 分片集群 | 配置服务器       | OK     | cfg：1/1 个成员连得上，有主节点，4s 前通信过                     |                                        |
+|          | 分片             | CRIT   | 3 个分片：sh2 都连不上                                           | mt.pool()；到这个分片上看 mt.repl()    |
+|          | 路由表刷新       | INFO   | 启动以来 StaleConfig 11 次，失败 8 次，等了 0s                   | mt.status() 看每秒的量                 |
+|          | 其他 mongos      | WARN   | 1 个在 ping；1 个超过 1 分钟没 ping：mongos2:27017 1m 40s        | 到那台机器上看 mongos 进程和日志       |
+|          | 均衡器           | INFO   | off                                                              | 确认不是有意关的后：sh.startBalancer() |
+| 并发     | 长时间运行的操作 | OK     | 没有超过 60 秒的                                                 |                                        |
+| 连接     | 连接数           | OK     | 4 / 16384 (0.0%)                                                 | mt.conns()                             |
+| 事务     | 长事务           | OK     | 没有开了 30 秒以上的                                             |                                        |
+| 实例配置 | 启动警告         | WARN   | 1 条：Access control is not enabled for the database. Read an... | mt.log({startup: true})                |
++----------+------------------+--------+------------------------------------------------------------------+----------------------------------------+
+
+── 按领域 ──
++----------+--------+------------------------------+--------+
+| domain   | status | checks                       | detail |
++----------+--------+------------------------------+--------+
+| 分片集群 | CRIT   | CRIT 1，WARN 1，INFO 2，OK 1 |        |
+| 并发     | OK     | OK 1                         |        |
+| 连接     | OK     | OK 1                         |        |
+| 事务     | OK     | OK 1                         |        |
+| 实例配置 | WARN   | WARN 1                       |        |
++----------+--------+------------------------------+--------+
+
+── 下一步（只读的诊断命令，不会自动执行）──
+  1. 分片集群（CRIT）：mt.pool()，mt.shards()
+  2. 实例配置（WARN）：mt.log({startup: true})
+CRIT 1，WARN 2，OK 4，INFO 2
+```
+
+- **不连各分片**：配置服务器和各分片能不能连上，看的是这个 mongos 的复制集监视器（`connPoolStats`）：停掉的分片、配置服务器很快就显示连不上，查一次只要几毫秒（3.6～8.0.4 实测）。读配置服务器的只有 `listShards`、`config.mongos`、`balancerStatus` 三条，都带 `maxTimeMS`。
+- **配置服务器的成员都连不上时**，这三条不发（实测要等满 `maxTimeMS`）：分片改从 `connPoolStats` 里取，并在 value 里写明；其他 mongos 和均衡器是 UNKNOWN，写“没查：配置服务器的成员都连不上”。有一条超时，后面的也不再等。
+- **配置服务器落后多久**是配置服务器的时间和本机时间比，两台机器的时钟差也算在里面。正常是几秒（mongos 每 10 秒和配置服务器通信一次）；配置服务器停着时一秒一秒涨。配置服务器停着时，4.0 上没分片的库照常读写，8.0.4 上没分片的库的 find 也会超时。
+- **8.0.4 上配置服务器停着时**，mongos 的 `$currentOp` 也要等满 `maxTimeMS`，长时间运行的操作和长事务是 UNKNOWN，`mt.check()` 大约多花一个 `maxTimeMS`；4.0 上照常返回。
+- **路由表刷新**的计数是启动以来累计的（8.0 正常启动后就有刷新失败），所以只作参考，不算问题；每秒的量看 [`mt.status()`](server.md#mtstatus关键指标) 的 `sharding.*`。
+- **其他 mongos**：超过 24 小时没 ping 的多半是早就下线的，记录留在 `config.mongos` 里不影响使用，只写个数，是 INFO。`_id` 是各 mongos 自己的主机名和端口。
+- **版本**：3.6 的 mongos 不支持 `$currentOp` 的 `localOps`，长时间运行的操作是 SKIP；4.2 起才能经 mongos 开事务，3.6、4.0 上长事务是 SKIP。
+- `{domain: 'sharding'}` 只看这一组；连 mongod 时这一组没有行。
 
 ## mt.ps()：正在执行的操作
 

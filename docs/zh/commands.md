@@ -179,13 +179,13 @@ mt.ps() — 正在执行的操作    MySQL: SHOW PROCESSLIST
 
 | 标记 | 能连到 | 命令 |
 |---|---|---|
-| 全部 | 单机、副本集成员、mongos | `mt.ps()`、`mt.cursors()`、`mt.latency()`、`mt.txns()`、`mt.hot()`、`mt.builds()`、`mt.explain()`、`mt.explainLog()`、`mt.logQuery()`、`mt.dbs()`、`mt.colls()`、`mt.frag()`、`mt.desc()`、`mt.bigdocs()`、`mt.idx()`、`mt.planCache()`、`mt.unusedIdx()`、`mt.dupIdx()`、`mt.ttl()`、`mt.concern()`、`mt.users()`，以及带 \* 的 `mt.status()`、`mt.host()`、`mt.mem()`、`mt.vars()`、`mt.cmdstats()`、`mt.conns()`、`mt.pool()`、`mt.log()` |
-| mongod | 单机或副本集成员；不能经 mongos，分片集群里连到各分片的成员上 | `mt.check()`、`mt.engine()`、`mt.cache()`、`mt.top()`、`mt.locks()`、`mt.waits()`、`mt.conflicts()`、`mt.slow()`、`mt.profile()`、`mt.digest()`、`mt.qstats()`、`mt.bigops()` |
+| 全部 | 单机、副本集成员、mongos | `mt.ps()`、`mt.cursors()`、`mt.latency()`、`mt.txns()`、`mt.hot()`、`mt.builds()`、`mt.explain()`、`mt.explainLog()`、`mt.logQuery()`、`mt.dbs()`、`mt.colls()`、`mt.frag()`、`mt.desc()`、`mt.bigdocs()`、`mt.idx()`、`mt.planCache()`、`mt.unusedIdx()`、`mt.dupIdx()`、`mt.ttl()`、`mt.concern()`、`mt.users()`、`mt.check()`，以及带 \* 的 `mt.status()`、`mt.host()`、`mt.mem()`、`mt.vars()`、`mt.cmdstats()`、`mt.conns()`、`mt.pool()`、`mt.log()` |
+| mongod | 单机或副本集成员；不能经 mongos，分片集群里连到各分片的成员上 | `mt.engine()`、`mt.cache()`、`mt.top()`、`mt.locks()`、`mt.waits()`、`mt.conflicts()`、`mt.slow()`、`mt.profile()`、`mt.digest()`、`mt.qstats()`、`mt.bigops()` |
 | 副本集 | 只能连副本集成员；单机和 mongos 都不行 | `mt.repl()`、`mt.rsconf()`、`mt.elections()`、`mt.flow()`、`mt.initialSync()`、`mt.oplog()` |
 | mongos | 只能连 mongos（分片集群） | `mt.shards()`、`mt.balancer()` |
 
 - **带 \* 的只看这个 mongos 自己**：在 mongos 上，`mt.status()`、`mt.host()`、`mt.mem()`、`mt.vars()`、`mt.cmdstats()`、`mt.log()` 读的是 mongos 进程自己的 `serverStatus`、`hostInfo`、参数和日志，`mt.conns()` 是连到这个 mongos 的客户端，`mt.pool()` 是它连出去的连接池，都不看各分片。其余标“全部”的命令经 mongos 时会查到各分片或整个集群，见各命令的说明。
-- **部分功能有条件**：`mt.hot()` 在 mongos 上没有各集合的写入速率；`mt.hot({history: true})` 要读 oplog，单机和 mongos 上这一部分不执行，`mt.bigops({history: true})` 在单机上也一样，其余照常。`mt.check()` 在单机上复制那一组是 SKIP。
+- **部分功能有条件**：`mt.hot()` 在 mongos 上没有各集合的写入速率；`mt.hot({history: true})` 要读 oplog，单机和 mongos 上这一部分不执行，`mt.bigops({history: true})` 在单机上也一样，其余照常。`mt.check()` 在单机上复制那一组是 SKIP；在 mongos 上只看这个 mongos 和它看到的集群（配置服务器、各分片能不能连上、其他 mongos、均衡器），不进各分片，存储引擎、复制、集合等 mongod 才有的项不出现，见 [mt.check() 在 mongos 上](activity.md#在-mongos-上)。
 - **CI 里核对**：每个命令在真实的单机（`test/auth.sh`）、副本集（`test/run.sh`）、mongos（`test/shard.sh`）上各执行一次，按 `mt.cmds()` 的标记，不适用的要被拒绝，适用的不能被拒绝。
 
 ## 压力保护

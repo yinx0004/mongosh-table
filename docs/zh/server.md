@@ -24,6 +24,10 @@ mt.status({interval: 0})    // 只取一次，显示 opcounters 启动以来的�
 | `network/s.*` | 每秒进、出流量 |
 | `mem.*` | 常驻内存、虚拟内存 |
 | `cache.*` | WiredTiger 缓存：已用、上限、脏数据 |
+| `sharding.configLag` | 多久没和配置服务器通信：`lastSeenConfigServerOpTime`（配置服务器的时间）和本机时间比，时钟差也算在里面；正常是几秒 |
+| `sharding.staleConfig/s` / `refreshes/s` / `failedRefreshes/s` / `refreshWaitMs/s` | 路由表（`catalogCache`）：StaleConfig 错误、刷新、刷新失败的次数和等刷新的毫秒数，每秒的量；`{interval: 0}` 时是启动以来的累计，等刷新写成时长（`refreshWait`） |
+| `sharding.activeRefreshes` | 正在进行的路由表刷新 |
+| `sharding.allShards` | 每种读写里发到全部分片的次数 / 总次数，如 `find 3/24`：这段时间里的（`{interval: 0}` 时是启动以来的），没有的不写，都没有是 `0`。mongos 上 4.0 起才有 |
 
 ```
 > mt.status()
@@ -51,6 +55,20 @@ activeClients.writers: 0
            cache.used: 22.2 MB
             cache.max: 7.3 GB
           cache.dirty: 11.0 MB
+```
+
+`sharding.*` 只在 `serverStatus` 里有 `sharding` 段时显示（mongos 上都有）。经 mongos 看，配置服务器停了 50 秒左右时 `sharding.configLag` 涨到 50 多秒（3.6～8.0.4 实测）；路由表刷新失败的累计值在 8.0 正常启动后就不是 0，要看每秒的量。完整的判断见 [mt.check() 在 mongos 上](activity.md#在-mongos-上)。连 mongos 时多出来的几行：
+
+```
+> mt.status()
+...
+        sharding.configLag: 2s
+    sharding.staleConfig/s: 0
+      sharding.refreshes/s: 0
+sharding.failedRefreshes/s: 0
+  sharding.refreshWaitMs/s: 0
+  sharding.activeRefreshes: 0
+        sharding.allShards: 0
 ```
 
 ## mt.host()：机器和进程信息

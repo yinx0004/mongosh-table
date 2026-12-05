@@ -44,6 +44,7 @@ mt.config({checkThresholds: {longOps: [600, 3600]}})      // change the session'
 
 | Domain (`domain`) | Checks | Next when it has problems |
 |---|---|---|
+| `sharding` (mongos only) | config servers, shards, routing table refreshes, other mongos, balancer | `mt.pool()`, `mt.shards()`, `mt.log()`, `mt.status()`, `mt.balancer()` |
 | `concurrency` | writes locked, read/write tickets, lock queue, long-running operations, operations waiting for locks, index builds | `mt.ps()`, `mt.locks()`, `mt.waits()`, `mt.builds()` |
 | `connections` | connections | `mt.conns()` |
 | `transactions` | long transactions | `mt.txns()` |
@@ -110,7 +111,7 @@ CRIT 1, WARN 6, OK 13, INFO 2 (per-collection checks: 3/3 collections)
 
 - A check that cannot run (e.g. no privilege) becomes UNKNOWN with the reason; the others still run.
 - When part of a per-database / per-collection check (profiler, TTL overdue, redundant indexes, unused indexes, reusable space) fails: if it found nothing it is UNKNOWN rather than OK, with "40/42 collections checked, 2 failed" as the value and the first failing collection and error as the advice; if it found problems it is WARN as usual with that note added to the value. If the databases cannot be listed (`listDatabases` fails) these checks are all UNKNOWN.
-- SKIP only means not applicable: replica set checks on a standalone, the two cache checks when the storage engine is not WiredTiger. It must run on a mongod; on a mongos it prints a one-line explanation.
+- SKIP only means not applicable: replica set checks on a standalone, the two cache checks when the storage engine is not WiredTiger. On a mongos the checks are different; see [On a mongos](#on-a-mongos) below.
 - `{issues: true}` shows WARN, CRIT and UNKNOWN.
 - **A domain's status** is the worst in it (CRIT > WARN > UNKNOWN > INFO > OK > SKIP); when it has UNKNOWN or SKIP checks, `detail` adds how many and why, so WARN never hides UNKNOWN. The collections domain also gives how many collections the scan covered, apart from the number of checks.
 - **Next steps** list only CRIT and WARN domains, CRIT first. The commands come from a fixed table per check (the last column above), all read-only diagnostics, L1 / L2 first; when the pressure guard fires, L3 commands say to wait until the pressure eases. Actions that change things (`db.fsyncUnlock()`, `setParameter` and so on) stay in the `advice` column with their preconditions and never become next steps. MongoTab never runs any of them.
@@ -128,6 +129,70 @@ CRIT 1, WARN 6, OK 13, INFO 2 (per-collection checks: 3/3 collections)
 - Thresholds can be changed: `mt.check({thresholds: {...}})` for one run; `mt.config({checkThresholds: {...}})` for the session, until the next `load()`. Keys are in the "Threshold key" column; keys with a CRIT level take `[WARN, CRIT]`, WARN-only keys take one number. For `oplog` lower is worse, so WARN must be >= CRIT; for the others WARN cannot exceed CRIT; percentages cannot exceed 100. `mt.help('check')` lists every key, its default and any value changed in this session.
 - `mt.config({checkThresholds: ...})` merges by key: setting it again changes only the keys given, a key set to `null` goes back to its default, and `checkThresholds: null` resets all. Changed thresholds are listed just before the last line of the output, e.g. `Changed thresholds: lag 30 / 300 s, oplog 48 / 6 h`.
 - Bad values (unknown key, wrong count, wrong order, not a number) print one line of explanation and no check runs.
+
+### On a mongos
+
+On a mongos, `mt.check()` checks only that mongos and the cluster as it sees it: whether it can reach the config servers and each shard, routing table refreshes, whether the other mongos are still there, and the balancer. It does not look inside the shards: storage, replication, collections, FCV, the TTL thread and the profiler are mongod checks and are left out; run `mt.check()` again on each shard's primary.
+
+| Check | Based on | WARN | CRIT | Threshold key |
+|---|---|---|---|---|
+| Config servers | the config server replica set's members in `connPoolStats` (as the replica set monitor sees them); how far `lastSeenConfigServerOpTime` in `serverStatus` is behind the local clock | a member unreachable; or ≥ 30 seconds behind | no primary or none reachable; or ≥ 120 seconds behind | `cfgLag` (seconds) |
+| Shards | each shard in `listShards`, and its replica set in `connPoolStats` | a member unreachable (the primary is fine) | a shard with no primary or none reachable | |
+| Routing table refreshes | `shardingStatistics.catalogCache` | INFO: refreshing now, or failed refreshes since startup | | |
+| Other mongos | `ping` in `config.mongos` (each mongos writes it every 10 seconds) | pinged in the last 24 hours but silent for over a minute; mixed versions among those still pinging | | |
+| Balancer | `balancerStatus` | INFO: off | | |
+| Long-running operations, long transactions | `$currentOp {localOps: true}`: only the requests on this mongos and the transactions started through it | as above | as above | `longOps`, `txns` |
+| Connections, startup warnings | as above | | | |
+
+A MongoDB 8.0 sharded cluster with `sh2` stopped, and another mongos stopped for over a minute:
+
+```
+> mt.check()
+-- serverStatus, connPoolStats, getLog, $currentOp {localOps: true}; config servers: listShards, config.mongos, balancerStatus
+   host: mongos1
+version: 8.0.4
+   role: mongos
+ uptime: 1m 56s
+On a mongos this checks only this mongos and whether it can reach the config servers and each shard; it does not look inside the shards. Storage, replication, collections, FCV, the TTL thread and the profiler: run mt.check() on each shard's primary
++--------------+-------------------------+--------+------------------------------------------------------------------+---------------------------------------------------------+
+| domain       | check                   | status | value                                                            | advice                                                  |
++--------------+-------------------------+--------+------------------------------------------------------------------+---------------------------------------------------------+
+| sharding     | Config servers          | OK     | cfg: 1/1 reachable, primary up, heard from 5s ago                |                                                         |
+|              | Shards                  | CRIT   | 3 shards: sh2 unreachable                                        | mt.pool(); mt.repl() on that shard                      |
+|              | Routing table refreshes | INFO   | since start: StaleConfig 11, failed 8, waited 0s                 | mt.status() for the rates                               |
+|              | Other mongos            | WARN   | 1 pinging; 1 silent for over a minute: mongos2:27017 1m 52s      | check the mongos process and log on that host           |
+|              | Balancer                | INFO   | off, in a balancing round                                        | if it was not turned off on purpose: sh.startBalancer() |
+| concurrency  | Long-running operations | OK     | none over 60 seconds                                             |                                                         |
+| connections  | Connections             | OK     | 4 / 16384 (0.0%)                                                 | mt.conns()                                              |
+| transactions | Long transactions       | OK     | none open 30 seconds or more                                     |                                                         |
+| config       | Startup warnings        | WARN   | 1 line: Access control is not enabled for the database. Read ... | mt.log({startup: true})                                 |
++--------------+-------------------------+--------+------------------------------------------------------------------+---------------------------------------------------------+
+
+── by domain ──
++--------------+--------+------------------------------+--------+
+| domain       | status | checks                       | detail |
++--------------+--------+------------------------------+--------+
+| sharding     | CRIT   | CRIT 1, WARN 1, INFO 2, OK 1 |        |
+| concurrency  | OK     | OK 1                         |        |
+| connections  | OK     | OK 1                         |        |
+| transactions | OK     | OK 1                         |        |
+| config       | WARN   | WARN 1                       |        |
++--------------+--------+------------------------------+--------+
+
+── next steps (read-only diagnostics, never run automatically) ──
+  1. sharding (CRIT): mt.pool(), mt.shards()
+  2. config (WARN): mt.log({startup: true})
+CRIT 1, WARN 2, OK 4, INFO 2
+```
+
+- **It does not connect to the shards.** Whether the config servers and each shard are reachable comes from this mongos's replica set monitor (`connPoolStats`): a stopped shard or config server shows as unreachable soon after, and reading it takes a few milliseconds (measured on 3.6–8.0.4). Only three commands read the config servers, `listShards`, `config.mongos` and `balancerStatus`, each with `maxTimeMS`.
+- **When no config server member is reachable** those three are not sent (they were measured waiting out `maxTimeMS`): the shards are taken from `connPoolStats` instead, as the value says; other mongos and the balancer are UNKNOWN, "not checked: no config server member is reachable". After one of them times out, the rest are not waited on either.
+- **How far behind the config servers are** compares the config servers' time with the local clock, so any clock difference between the hosts is included. It is normally a few seconds (each mongos talks to the config servers every 10 seconds) and grows second by second while they are down. With the config servers down, reads and writes on unsharded databases kept working on 4.0, but a find on an unsharded database timed out on 8.0.4.
+- **On 8.0.4 with the config servers down**, `$currentOp` on the mongos also waits out `maxTimeMS`, so long-running operations and long transactions are UNKNOWN and `mt.check()` takes about one `maxTimeMS` longer; on 4.0 it returns as usual.
+- **Routing table refresh** counts are since startup (8.0 has failed refreshes right after a normal startup), so they are for reference and not a problem; the per-second numbers are `sharding.*` in [`mt.status()`](server.md#mtstatus-key-metrics).
+- **Other mongos**: one silent for over 24 hours has most likely been retired long ago; its record stays in `config.mongos` and does no harm, so only the count is shown, as INFO. `_id` is each mongos's own host name and port.
+- **Versions**: a 3.6 mongos has no `localOps` for `$currentOp`, so long-running operations are SKIP; transactions through mongos start in 4.2, so long transactions are SKIP on 3.6 and 4.0.
+- `{domain: 'sharding'}` shows only this group; on a mongod it has no rows.
 
 ## mt.ps(): running operations
 

@@ -80,7 +80,7 @@ mt.help('ps')                                   // 某个命令的详细用法�
 
 | 命令 | 看什么 | 开销 | 适用 |
 |---|---|---|---|
-| [`mt.check()`](docs/zh/activity.md#mtcheck一键体检) | 一键体检 | L3 (quick L2) | mongod |
+| [`mt.check()`](docs/zh/activity.md#mtcheck一键体检) | 一键体检 | L3 (quick L2) | 全部 |
 | [`mt.ps()`](docs/zh/activity.md#mtps正在执行的操作) | 正在执行的操作 | L2 | 全部 |
 | [`mt.cursors()`](docs/zh/activity.md#mtcursors打开着的游标) | 打开着的游标 | L2 | 全部 |
 | [`mt.top()`](docs/zh/activity.md#mttop各集合读写耗时) | 各集合读写耗时 | L1 | mongod |

@@ -9,7 +9,8 @@
 #   MONGO_SHELL=mongo test/shard.sh mongo:3.6    # legacy shell
 #
 # With no script given, it runs test/shard.js, then stops sh3 and runs
-# test/shard-down.js.
+# test/shard-down.js, then stops the config server and runs
+# test/shard-cfgdown.js.
 #
 # The cluster is set up so that mt.shards() has something to show:
 #   shop.orders  range-sharded on {customerId: 1}, split into chunks on sh1 / sh2
@@ -103,4 +104,7 @@ msh "$name-mongos" "$script"
 if [ $# -lt 3 ]; then
   docker stop "$name-sh3" >/dev/null
   msh "$name-mongos" test/shard-down.js
+  # Then the config server too: mt.check() should not wait on it (test/shard-cfgdown.js)
+  docker stop "$name-cfg" >/dev/null
+  msh "$name-mongos" test/shard-cfgdown.js
 fi
