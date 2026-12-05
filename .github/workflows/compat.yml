@@ -255,12 +255,44 @@ jobs:
           if [ "${{ matrix.shell }}" = mongo ]; then export MONGO_SHELL=mongo; fi
           test/rsfail.sh mongo:${{ matrix.mongodb }} ${{ matrix.client }}
 
+  # The truncation section of mt.oplog() on a three-member replica set with a
+  # 50 MB oplog (test/oplog.sh): healthy, the commit point stuck with a member
+  # stopped, and oplogMinRetentionHours (4.4+).
+  oplog:
+    name: oplog ${{ matrix.mongodb }} / ${{ matrix.shell }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - mongodb: '3.6'
+            shell: mongo
+            client: mongo:3.6
+          - mongodb: '4.0'
+            shell: mongo
+            client: mongo:4.0
+          - mongodb: '4.0'
+            shell: mongosh 1.x
+            client: mongo:6.0.4   # mongosh 1.8.0
+          - mongodb: '4.4'
+            shell: mongosh 1.x
+            client: mongo:6.0.4   # mongosh 1.8.0
+          - mongodb: '8.0'
+            shell: mongosh 2.x
+            client: mongo:8.0
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run test/oplog.js
+        run: |
+          if [ "${{ matrix.shell }}" = mongo ]; then export MONGO_SHELL=mongo; fi
+          test/oplog.sh mongo:${{ matrix.mongodb }} ${{ matrix.client }}
+
   # One stable check name for branch protection, so the jobs above can change
   # without editing the required checks.
   compat:
     name: compat
     if: always()
-    needs: [test, format, legacy, sharded, auth, flow, isync, concern, rsfail]
+    needs: [test, format, legacy, sharded, auth, flow, isync, concern, rsfail, oplog]
     runs-on: ubuntu-latest
     steps:
       - name: All jobs passed
@@ -274,3 +306,4 @@ jobs:
           test "${{ needs.isync.result }}" = success
           test "${{ needs.concern.result }}" = success
           test "${{ needs.rsfail.result }}" = success
+          test "${{ needs.oplog.result }}" = success

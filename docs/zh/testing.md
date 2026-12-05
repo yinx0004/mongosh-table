@@ -57,6 +57,12 @@ MONGO_SHELL=mongo test/concern.sh mongo:4.2
 ```
 
 ```bash
+# oplog 截断（三成员 PSA、50 MB 的 oplog）：正常截断、停掉从节点让提交点卡住、4.4 起的 oplogMinRetentionHours
+test/oplog.sh mongo:8.0
+MONGO_SHELL=mongo test/oplog.sh mongo:4.0
+```
+
+```bash
 # metrics.commands 的 failed 算什么（测的是 MongoDB 本身，不在 CI 里，结果见 docs/zh/cmdstats-failed.md）
 test/cmdfail.sh mongo:3.6 mongo:4.4 mongo:8.0
 ```

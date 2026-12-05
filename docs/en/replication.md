@@ -506,7 +506,7 @@ Note: diskGrowth is the whole file system, so other writes on it (logs, other pr
 
 ## mt.oplog(): oplog window
 
-Like `SHOW BINARY LOGS`; it answers the same question as `rs.printReplicationInfo()`: how much time the oplog covers. Only works on a replica set member.
+Like `SHOW BINARY LOGS`; it answers the same question as `rs.printReplicationInfo()`: how much time the oplog covers. Then it lists the state and parameters that affect oplog truncation. Only works on a replica set member.
 
 | Field | Meaning |
 |---|---|
@@ -521,19 +521,76 @@ Like `SHOW BINARY LOGS`; it answers the same question as `rs.printReplicationInf
 
 ```
 > mt.oplog()
--- rs.printReplicationInfo()
- maxLogical: 1.4 GB
-usedLogical: 9.5 MB
-       fill: 0.7%
-       disk: 1.4 MB
- firstEvent: 2026-11-22 10:33:24
-  lastEvent: 2026-11-22 10:33:41
-     window: 17s (0.00 h)
-        now: 2026-11-22 10:33:55.564
-the oplog is not full yet (0.7% used): the window runs from the oldest entry to now and keeps growing; under an hour is too short to estimate how much a full oplog would cover
+-- rs.printReplicationInfo(); rs.status(); db.serverStatus(); getCmdLineOpts; getParameter: '*'; local dbStats
+ maxLogical: 50.0 MB
+usedLogical: 1.3 KB
+       fill: 0.0%
+       disk: 32.0 KB
+ firstEvent: 2026-12-05 09:35:44
+  lastEvent: 2026-12-05 09:35:56
+     window: 12s (0.00 h)
+        now: 2026-12-05 09:36:04.695
+the oplog is not full yet (0.0% used): the window runs from the oldest entry to now and keeps growing; under an hour is too short to estimate how much a full oplog would cover
+
+── oplog truncation ──
+        commitPoint: 2026-12-05 09:35:56 (0s behind the newest entry)
+   stableCheckpoint: 2026-12-05 09:35:56 (0s behind the newest entry)
+majorityReadConcern: on
+        truncations: 0 times, 0 ms in all (since startup, up 28s)
+                 fs: 46.8 GB / 84.6 GB used (55.3%); the oplog takes 32.0 KB on disk (0.0%)
+startup.oplogSizeMB: 50
 ```
 
-The example is a freshly created replica set, so the window is only seconds long, and the item in `mt.check()` is INFO rather than CRIT. Once a production oplog is full, the window is usually dozens of hours or more.
+The example is a freshly created replica set (`--oplogSize 50`), so the window is only seconds long, and the item in `mt.check()` is INFO rather than CRIT. Once a production oplog is full, the window is usually dozens of hours or more.
+
+### Oplog truncation
+
+Once full, the oplog should lose its oldest entries and `fill` should stay around 100%. When it keeps growing past the limit and the window keeps getting longer, something is holding back truncation. This section is always listed; each item is read on its own, and one that cannot be read (no privilege, the command failed) says why on its line:
+
+| Field | Meaning |
+|---|---|
+| `commitPoint` | The majority commit point (`optimes.lastCommittedOpTime` in `rs.status()`) and how far it is behind the newest entry |
+| `stableCheckpoint` | The stable checkpoint (`lastStableCheckpointTimestamp` on 4.0, `lastStableRecoveryTimestamp` from 4.2; not on 3.6) and how far it is behind the newest entry |
+| `majorityReadConcern` | Whether majority read concern is on (`serverStatus().storageEngine.supportsCommittedReads`) |
+| `minRetentionHours` | From 4.4, only when `oplogMinRetentionHours` is set: the current value, including one set with `replSetResizeOplog` |
+| `truncations` | How many times the oplog was truncated since startup and how long it took (`serverStatus().oplogTruncation`). Every official 3.6 to 8.0 build has it; says so when it is missing |
+| `fs` | Used / total of the file system that holds `local` (`dbStats` on `local`), and how much of it the oplog takes |
+| `startup.oplogSizeMB` | The size set at startup (`getCmdLineOpts`); when not set, how the default is worked out; when it differs from the current limit, that it was changed with `replSetResizeOplog` |
+| `params.*` | Official truncation parameters changed from their defaults (`minOplogTruncationPoints` and others, 4.2+) |
+| `otherParams.*` | Parameters with oplog in the name that are not in the official 3.6 to 8.0 list, as they are. Most likely added by a custom build, and they may change how the oplog is capped; there are none on official builds |
+
+With `fill` over 110%, a note says what holds back truncation, in this order:
+
+1. **The commit point**: more than half the window (and at least 10 seconds) behind the newest entry. From 4.0 the oplog keeps every entry after the commit point, so when it is held, what is left is roughly the entries after that point. The usual cause is too few voting, data-bearing members for a majority, such as a PSA set with its secondary down; see `majorityLagSecs` in `mt.repl()` and `mt.rsconf()`.
+2. **The stable checkpoint**: the same. With a recent commit point and an old checkpoint, look for checkpoint errors in the mongod log.
+3. **The minimum retention** (4.4+): `oplogMinRetentionHours` is set and the window is within it.
+4. **None of these**: it says the reasons on official builds do not apply. With `otherParams` not empty, these parameters may change how the oplog is capped and `fill`, measured against `maxSize`, may not be the real limit; with no `oplogTruncation` in `serverStatus`, truncation may have been changed; with neither, truncation only runs once another truncation point (1/100 to 1/10 of the limit) is written, so after a burst of writes and nothing since the oplog stays over for a while, and if it stays that way, look at the mongod log.
+
+WiredTiger truncates a whole truncation point at a time, so a little over the limit is normal, hence 110%. When the oplog is not over its limit but, from 4.0, the commit point or the stable checkpoint is an hour or more behind, a note says the oplog will grow past its limit. 3.6 does not wait for the commit point when truncating, so neither check is made there.
+
+With the commit point stuck (a three-member PSA set, the secondary stopped, then 95 MB written, 4.0):
+
+```
+> mt.oplog()
+-- rs.printReplicationInfo(); rs.status(); db.serverStatus(); getCmdLineOpts; getParameter: '*'; local dbStats
+ maxLogical: 50.0 MB
+usedLogical: 95.0 MB
+       fill: 190.0%
+       disk: 5.6 MB
+ firstEvent: 2026-12-05 09:35:44
+  lastEvent: 2026-12-05 09:36:35
+     window: 51s (0.01 h)
+        now: 2026-12-05 09:36:39.324
+
+── oplog truncation ──
+        commitPoint: 2026-12-05 09:35:56 (39s behind the newest entry)
+   stableCheckpoint: 2026-12-05 09:35:56 (39s behind the newest entry)
+majorityReadConcern: on
+        truncations: 0 times, 0 ms in all (since startup, up 1m 3s)
+                 fs: 46.5 GB / 84.6 GB used (54.9%); the oplog takes 5.6 MB on disk (0.0%)
+startup.oplogSizeMB: 50
+Note: the oplog is 1.9 times its configured limit; the commit point is 39s behind the newest entry: from 4.0 the oplog keeps every entry after the commit point; see majorityLagSecs in mt.repl(), and mt.rsconf() for whether enough voting, data-bearing members are up for a majority
+```
 
 ## mt.shards(): sharded cluster
 
