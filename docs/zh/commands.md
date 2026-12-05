@@ -157,7 +157,7 @@ mt.ps() — 正在执行的操作    MySQL: SHOW PROCESSLIST
 - **采样两次的命令**（`mt.status()`、`mt.engine()`、`mt.qstats()`、`mt.cmdstats()`、`mt.top()`、`mt.hot()`、`mt.latency()`、`mt.flow()`）：两次之间连到了别的节点（切主后 shell 重连到新的主节点），或者 mongod 重启过（`uptime` 比第一次的加上中间过的时间少），计数器不能相减，这时改用第二次取到的启动以来累计值，开头写明原因，不会算出负数或者离谱的速率。逐集合的计数变小了（集合删掉重建过）时，这些集合不列出，表下写明。老的 mongo shell 在 mongod 重启后不会自动重连，这时直接报网络错误。
 - **大小分逻辑和磁盘**：列名里带 `logical` 的是未压缩的数据量（BSON 大小），带 `disk` 的是磁盘上实际占的（WiredTiger 压缩后），带 `cached` 的是在内存缓存里占的（解压后）。同一份数据三者可以差好几倍。
 - **权限**：需要监控类权限，如 `clusterMonitor` 角色。权限不够、在单机上执行 `mt.repl()` / `mt.oplog()`、在 mongos 上执行 `mt.slow()` / `mt.top()` / `mt.locks()` / `mt.cache()` 时，只打印一行说明，不抛异常。
-- **版本**：老的 mongo shell 和 mongosh 都能用，CI 里在副本集上逐个版本测过。经 mongos 测过的有 `mt.shards()`、`mt.balancer()`、`mt.pool()`（包括有分片连不上时），以及 `mt.status()`、`mt.vars()`、`mt.mem()`、`mt.cursors()`、`mt.cmdstats()`、`mt.hot()`（能用）和 `mt.check()`、`mt.engine()`、`mt.qstats()`、`mt.profile()`、`mt.rsconf()`、`mt.elections()`（打印一行说明）；其余命令经 mongos 还没测过。
+- **版本**：老的 mongo shell 和 mongosh 都能用，CI 里在副本集上逐个版本测过。每个命令也在单机、副本集和 mongos 上各执行一次，核对[适用的部署](#适用的部署runson)；经 mongos 时 `mt.shards()`、`mt.balancer()`、`mt.pool()`（包括有分片连不上时）、`mt.cursors()`、`mt.hot()` 等还有更细的检查。
 
 ## 开销等级：cost
 
@@ -172,6 +172,21 @@ mt.ps() — 正在执行的操作    MySQL: SHOW PROCESSLIST
 | L4 | 可能大范围扫描 | `mt.explain({analyze: true})`（真的执行查询）、`mt.elections({history: true, hours: 0})`（扫整个 oplog） |
 
 加了选项会变的写在括号里，比如 `L2 (history L3)`、`L3 (quick L1)`。
+
+## 适用的部署：runsOn
+
+`mt.cmds()` 的 `runsOn` 列和 `mt.help('名字')` 的“适用”一段，标出每个命令能连到哪里执行。连的地方不对时不会出错，只打印一行说明，比如“mt.slow() 要连到 mongod（副本集成员或单机）上执行，当前连的是 mongos；分片集群里连到各分片的成员上”。
+
+| 标记 | 能连到 | 命令 |
+|---|---|---|
+| 全部 | 单机、副本集成员、mongos | `mt.ps()`、`mt.cursors()`、`mt.latency()`、`mt.txns()`、`mt.hot()`、`mt.builds()`、`mt.explain()`、`mt.explainLog()`、`mt.logQuery()`、`mt.dbs()`、`mt.colls()`、`mt.frag()`、`mt.desc()`、`mt.bigdocs()`、`mt.idx()`、`mt.planCache()`、`mt.unusedIdx()`、`mt.dupIdx()`、`mt.ttl()`、`mt.concern()`、`mt.users()`，以及带 \* 的 `mt.status()`、`mt.host()`、`mt.mem()`、`mt.vars()`、`mt.cmdstats()`、`mt.conns()`、`mt.pool()`、`mt.log()` |
+| mongod | 单机或副本集成员；不能经 mongos，分片集群里连到各分片的成员上 | `mt.check()`、`mt.engine()`、`mt.cache()`、`mt.top()`、`mt.locks()`、`mt.waits()`、`mt.conflicts()`、`mt.slow()`、`mt.profile()`、`mt.digest()`、`mt.qstats()`、`mt.bigops()` |
+| 副本集 | 只能连副本集成员；单机和 mongos 都不行 | `mt.repl()`、`mt.rsconf()`、`mt.elections()`、`mt.flow()`、`mt.initialSync()`、`mt.oplog()` |
+| mongos | 只能连 mongos（分片集群） | `mt.shards()`、`mt.balancer()` |
+
+- **带 \* 的只看这个 mongos 自己**：在 mongos 上，`mt.status()`、`mt.host()`、`mt.mem()`、`mt.vars()`、`mt.cmdstats()`、`mt.log()` 读的是 mongos 进程自己的 `serverStatus`、`hostInfo`、参数和日志，`mt.conns()` 是连到这个 mongos 的客户端，`mt.pool()` 是它连出去的连接池，都不看各分片。其余标“全部”的命令经 mongos 时会查到各分片或整个集群，见各命令的说明。
+- **部分功能有条件**：`mt.hot()` 在 mongos 上没有各集合的写入速率；`mt.hot({history: true})` 要读 oplog，单机和 mongos 上这一部分不执行，`mt.bigops({history: true})` 在单机上也一样，其余照常。`mt.check()` 在单机上复制那一组是 SKIP。
+- **CI 里核对**：每个命令在真实的单机（`test/auth.sh`）、副本集（`test/run.sh`）、mongos（`test/shard.sh`）上各执行一次，按 `mt.cmds()` 的标记，不适用的要被拒绝，适用的不能被拒绝。
 
 ## 压力保护
 

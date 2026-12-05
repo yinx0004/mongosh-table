@@ -83,7 +83,8 @@ run('config', function () { mt.config(); }, ['"limit":50']);
 run('help', function () { mt.help(); }, ['mt.csv(x, ...)', '  选项（每次调用时传', "tz ('UTC')", 'limit (50)', 'showCmd (true)', "mt.help('ps')", '显示约定：']);
 // ── DBA 命令 ──
 run('mt.cmds', function () { mt.cmds(); }, ['── 运行状态 ──', '── 慢查询和执行计划 ──', '── 存储和索引 ──', '── 复制 ──',
-  '| mt.ps({secs, ns, all, sort}) | L2              | SHOW PROCESSLIST ', '| mt.hot(\'ns\', {history})      | L2 (history L3) |', '| mt.explain(cursor)               | L2 (analyze L4) |',
+  '| mt.ps({secs, ns, all, sort}) | L2              | 全部   | SHOW PROCESSLIST ', '| mt.status({interval})        | L1              | 全部*  |',
+  '| mt.repl({interval})           | L2                                    | 副本集 |', '| mt.shards(\'db\')               | L3 (\'db\' L2)                          | mongos |', 'runsOn 是能连到哪里执行', '| mt.hot(\'ns\', {history})      | L2 (history L3) |', '| mt.explain(cursor)               | L2 (analyze L4) |',
   '| mt.logQuery(n | line)            | L0              |', 'cost 是开销等级（静态的，按命令执行的东西定）：L0 纯客户端处理', 'mt.config({showCmd: false})', "mt.help('ps') 看某个命令的详细用法"]);
 // 每个命令都有中英文的详细帮助
 var ALL_CMDS = ['host', 'latency', 'desc', 'planCache', 'check', 'ps', 'slow', 'top', 'locks', 'txns', 'repl', 'dbs', 'colls', 'frag', 'idx', 'unusedIdx', 'dupIdx', 'builds',
@@ -97,6 +98,8 @@ run('mt.help each command', function () {
       if (o.indexOf('mt.' + k + '() — ') !== 0 || o.indexOf('MySQL: ') < 0 || !/(用法：|Usage:)\n  mt\./.test(o)) bad.push(lang + ':' + k);
       // 每个命令都有开销等级：默认的一行，加了选项会变的再各一行
       if (!/\n(开销：|Cost:)\n  (默认|default) +L[0-4] \S.* — \S/.test(o)) bad.push(lang + ':' + k + ' cost');
+      // 每个命令都写了适用的部署
+      if (!/\n(适用：\n  (全部|mongod|副本集|mongos)：|Runs on:\n  (all|mongod|replica set|mongos): )\S/.test(o)) bad.push(lang + ':' + k + ' runs on');
       if (typeof mt[k] !== 'function') bad.push('no mt.' + k);
     });
   });
@@ -2462,4 +2465,6 @@ run('showCmd: names as JS literals, control chars escaped', function () {
 }, ['ok literal', 'ok cmd line']);
 run('reload', function () { load('mongotab.js'); t([{ ok: 1 }]); }, ['MongoTab ' + mt.version, '| ok |']);
 
+// mt.cmds() 里的 runsOn 和实际行为对得上（test/lib.js 的 topoCheck）
+run('topology labels: rs', function () { topoCheck('rs', 'zh'); }, ['topology labels match on rs']);
 finish();

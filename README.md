@@ -74,81 +74,81 @@ mt.help('ps')                                   // 某个命令的详细用法�
 
 ## 命令一览
 
-都是只读的。每个命令先打印它实际执行的 MongoDB 命令，选项和 `t()` 通用；共同的约定见 [DBA 常用命令](docs/zh/commands.md)。“开销”是这个命令会对实例做多少事，见下一节。
+都是只读的。每个命令先打印它实际执行的 MongoDB 命令，选项和 `t()` 通用；共同的约定见 [DBA 常用命令](docs/zh/commands.md)。“开销”是这个命令会对实例做多少事，见下一节。“适用”是能连到哪里执行：全部 = 单机、副本集成员、mongos 都可以；mongod = 单机或副本集成员，不能经 mongos；带 \* 的在 mongos 上只看这个 mongos 自己。见[适用的部署](docs/zh/commands.md#适用的部署runson)。
 
 **[运行状态](docs/zh/activity.md)**
 
-| 命令 | 看什么 | 开销 |
-|---|---|---|
-| [`mt.check()`](docs/zh/activity.md#mtcheck一键体检) | 一键体检 | L3 (quick L2) |
-| [`mt.ps()`](docs/zh/activity.md#mtps正在执行的操作) | 正在执行的操作 | L2 |
-| [`mt.cursors()`](docs/zh/activity.md#mtcursors打开着的游标) | 打开着的游标 | L2 |
-| [`mt.top()`](docs/zh/activity.md#mttop各集合读写耗时) | 各集合读写耗时 | L1 |
-| [`mt.latency()`](docs/zh/activity.md#mtlatency读写延迟) | 读写延迟 | L3 (quick L1) |
-| [`mt.locks()`](docs/zh/activity.md#mtlocks谁在等锁) | 谁在等锁 | L2 |
-| [`mt.waits()`](docs/zh/activity.md#mtwaits各种等待) | 各种等待 | L2 |
-| [`mt.conflicts()`](docs/zh/activity.md#mtconflicts写冲突) | 写冲突 | L2 |
-| [`mt.hot()`](docs/zh/activity.md#mthot热点) | 热点 | L2 (history L3) |
-| [`mt.txns()`](docs/zh/activity.md#mttxns未提交的事务) | 未提交的事务 | L2 |
+| 命令 | 看什么 | 开销 | 适用 |
+|---|---|---|---|
+| [`mt.check()`](docs/zh/activity.md#mtcheck一键体检) | 一键体检 | L3 (quick L2) | mongod |
+| [`mt.ps()`](docs/zh/activity.md#mtps正在执行的操作) | 正在执行的操作 | L2 | 全部 |
+| [`mt.cursors()`](docs/zh/activity.md#mtcursors打开着的游标) | 打开着的游标 | L2 | 全部 |
+| [`mt.top()`](docs/zh/activity.md#mttop各集合读写耗时) | 各集合读写耗时 | L1 | mongod |
+| [`mt.latency()`](docs/zh/activity.md#mtlatency读写延迟) | 读写延迟 | L3 (quick L1) | 全部 |
+| [`mt.locks()`](docs/zh/activity.md#mtlocks谁在等锁) | 谁在等锁 | L2 | mongod |
+| [`mt.waits()`](docs/zh/activity.md#mtwaits各种等待) | 各种等待 | L2 | mongod |
+| [`mt.conflicts()`](docs/zh/activity.md#mtconflicts写冲突) | 写冲突 | L2 | mongod |
+| [`mt.hot()`](docs/zh/activity.md#mthot热点) | 热点 | L2 (history L3) | 全部 |
+| [`mt.txns()`](docs/zh/activity.md#mttxns未提交的事务) | 未提交的事务 | L2 | 全部 |
 
 **[慢查询和执行计划](docs/zh/queries.md)**
 
-| 命令 | 看什么 | 开销 |
-|---|---|---|
-| [`mt.slow()`](docs/zh/queries.md#mtslow慢查询) | 慢查询 | L2 |
-| [`mt.profile()`](docs/zh/queries.md#mtprofileprofiler-设置) | profiler 设置 | L2 |
-| [`mt.digest()`](docs/zh/queries.md#mtdigest慢操作汇总) | 慢操作汇总 | L2 |
-| [`mt.qstats()`](docs/zh/queries.md#mtqstats查询效率) | 查询效率 | L1 |
-| [`mt.cmdstats()`](docs/zh/queries.md#mtcmdstats命令分布) | 命令分布 | L1 |
-| [`mt.bigops()`](docs/zh/queries.md#mtbigops搬运大量数据的读写) | 搬运大量数据的读写 | L2 (history L3) |
-| [`mt.explain()`](docs/zh/queries.md#mtexplain执行计划) | 执行计划 | L2 (analyze L4) |
-| [`mt.explainLog()`](docs/zh/queries.md#mtexplainlog对慢日志里的查询做-explain) | 对慢日志里的查询做 explain | L2 (analyze L4) |
-| [`mt.logQuery()`](docs/zh/queries.md#mtlogquery把慢日志转成查询语句) | 把慢日志转成查询语句 | L0 |
-| [`mt.planCache()`](docs/zh/queries.md#mtplancache计划缓存) | 计划缓存 | L2 |
+| 命令 | 看什么 | 开销 | 适用 |
+|---|---|---|---|
+| [`mt.slow()`](docs/zh/queries.md#mtslow慢查询) | 慢查询 | L2 | mongod |
+| [`mt.profile()`](docs/zh/queries.md#mtprofileprofiler-设置) | profiler 设置 | L2 | mongod |
+| [`mt.digest()`](docs/zh/queries.md#mtdigest慢操作汇总) | 慢操作汇总 | L2 | mongod |
+| [`mt.qstats()`](docs/zh/queries.md#mtqstats查询效率) | 查询效率 | L1 | mongod |
+| [`mt.cmdstats()`](docs/zh/queries.md#mtcmdstats命令分布) | 命令分布 | L1 | 全部\* |
+| [`mt.bigops()`](docs/zh/queries.md#mtbigops搬运大量数据的读写) | 搬运大量数据的读写 | L2 (history L3) | mongod |
+| [`mt.explain()`](docs/zh/queries.md#mtexplain执行计划) | 执行计划 | L2 (analyze L4) | 全部 |
+| [`mt.explainLog()`](docs/zh/queries.md#mtexplainlog对慢日志里的查询做-explain) | 对慢日志里的查询做 explain | L2 (analyze L4) | 全部 |
+| [`mt.logQuery()`](docs/zh/queries.md#mtlogquery把慢日志转成查询语句) | 把慢日志转成查询语句 | L0 | 全部 |
+| [`mt.planCache()`](docs/zh/queries.md#mtplancache计划缓存) | 计划缓存 | L2 | 全部 |
 
 **[复制和分片](docs/zh/replication.md)**
 
-| 命令 | 看什么 | 开销 |
-|---|---|---|
-| [`mt.repl()`](docs/zh/replication.md#mtrepl副本集状态) | 副本集状态 | L2 |
-| [`mt.rsconf()`](docs/zh/replication.md#mtrsconf副本集配置) | 副本集配置 | L1 |
-| [`mt.elections()`](docs/zh/replication.md#mtelections选举和换主) | 选举和换主 | L2 (history L3, history, hours: 0 L4) |
-| [`mt.concern()`](docs/zh/replication.md#mtconcern读写关注的各层) | 读写关注的各层 | L2 |
-| [`mt.flow()`](docs/zh/replication.md#mtflowflow-control) | flow control | L2 |
-| [`mt.initialSync()`](docs/zh/replication.md#mtinitialsync初始同步的进度) | 初始同步的进度 | L2 |
-| [`mt.oplog()`](docs/zh/replication.md#mtoplogoplog-窗口) | oplog 窗口 | L2 |
-| [`mt.shards()`](docs/zh/replication.md#mtshards分片集群) | 分片集群 | L3 ('db' L2) |
-| [`mt.balancer()`](docs/zh/replication.md#mtbalancer均衡器和块迁移) | 均衡器和块迁移 | L2 |
+| 命令 | 看什么 | 开销 | 适用 |
+|---|---|---|---|
+| [`mt.repl()`](docs/zh/replication.md#mtrepl副本集状态) | 副本集状态 | L2 | 副本集 |
+| [`mt.rsconf()`](docs/zh/replication.md#mtrsconf副本集配置) | 副本集配置 | L1 | 副本集 |
+| [`mt.elections()`](docs/zh/replication.md#mtelections选举和换主) | 选举和换主 | L2 (history L3, history, hours: 0 L4) | 副本集 |
+| [`mt.concern()`](docs/zh/replication.md#mtconcern读写关注的各层) | 读写关注的各层 | L2 | 全部 |
+| [`mt.flow()`](docs/zh/replication.md#mtflowflow-control) | flow control | L2 | 副本集 |
+| [`mt.initialSync()`](docs/zh/replication.md#mtinitialsync初始同步的进度) | 初始同步的进度 | L2 | 副本集 |
+| [`mt.oplog()`](docs/zh/replication.md#mtoplogoplog-窗口) | oplog 窗口 | L2 | 副本集 |
+| [`mt.shards()`](docs/zh/replication.md#mtshards分片集群) | 分片集群 | L3 ('db' L2) | mongos |
+| [`mt.balancer()`](docs/zh/replication.md#mtbalancer均衡器和块迁移) | 均衡器和块迁移 | L2 | mongos |
 
 **[存储、索引和内存](docs/zh/storage.md)**
 
-| 命令 | 看什么 | 开销 |
-|---|---|---|
-| [`mt.dbs()`](docs/zh/storage.md#mtdbs各库大小) | 各库大小 | L2 |
-| [`mt.colls()`](docs/zh/storage.md#mtcolls各集合大小) | 各集合大小 | L3 |
-| [`mt.desc()`](docs/zh/storage.md#mtdesc集合的字段结构) | 集合的字段结构 | L3 |
-| [`mt.bigdocs()`](docs/zh/storage.md#mtbigdocs集合里的大文档) | 集合里的大文档 | L3 |
-| [`mt.frag()`](docs/zh/storage.md#mtfrag可回收的磁盘空间) | 可回收的磁盘空间 | L3 |
-| [`mt.idx()`](docs/zh/storage.md#mtidx索引) | 索引 | L2 |
-| [`mt.unusedIdx()`](docs/zh/storage.md#mtunusedidx没被用过的索引) | 没被用过的索引 | L3 |
-| [`mt.dupIdx()`](docs/zh/storage.md#mtdupidx冗余索引) | 冗余索引 | L3 |
-| [`mt.builds()`](docs/zh/storage.md#mtbuilds正在建的索引) | 正在建的索引 | L2 |
-| [`mt.ttl()`](docs/zh/storage.md#mtttlttl-索引) | TTL 索引 | L3 |
-| [`mt.engine()`](docs/zh/storage.md#mtengine存储引擎状态) | 存储引擎状态 | L1 |
-| [`mt.mem()`](docs/zh/storage.md#mtmem内存都花在哪) | 内存都花在哪 | L1 |
-| [`mt.cache()`](docs/zh/storage.md#mtcache谁占着缓存) | 谁占着缓存 | L3 |
+| 命令 | 看什么 | 开销 | 适用 |
+|---|---|---|---|
+| [`mt.dbs()`](docs/zh/storage.md#mtdbs各库大小) | 各库大小 | L2 | 全部 |
+| [`mt.colls()`](docs/zh/storage.md#mtcolls各集合大小) | 各集合大小 | L3 | 全部 |
+| [`mt.desc()`](docs/zh/storage.md#mtdesc集合的字段结构) | 集合的字段结构 | L3 | 全部 |
+| [`mt.bigdocs()`](docs/zh/storage.md#mtbigdocs集合里的大文档) | 集合里的大文档 | L3 | 全部 |
+| [`mt.frag()`](docs/zh/storage.md#mtfrag可回收的磁盘空间) | 可回收的磁盘空间 | L3 | 全部 |
+| [`mt.idx()`](docs/zh/storage.md#mtidx索引) | 索引 | L2 | 全部 |
+| [`mt.unusedIdx()`](docs/zh/storage.md#mtunusedidx没被用过的索引) | 没被用过的索引 | L3 | 全部 |
+| [`mt.dupIdx()`](docs/zh/storage.md#mtdupidx冗余索引) | 冗余索引 | L3 | 全部 |
+| [`mt.builds()`](docs/zh/storage.md#mtbuilds正在建的索引) | 正在建的索引 | L2 | 全部 |
+| [`mt.ttl()`](docs/zh/storage.md#mtttlttl-索引) | TTL 索引 | L3 | 全部 |
+| [`mt.engine()`](docs/zh/storage.md#mtengine存储引擎状态) | 存储引擎状态 | L1 | mongod |
+| [`mt.mem()`](docs/zh/storage.md#mtmem内存都花在哪) | 内存都花在哪 | L1 | 全部\* |
+| [`mt.cache()`](docs/zh/storage.md#mtcache谁占着缓存) | 谁占着缓存 | L3 | mongod |
 
 **[实例、连接和用户](docs/zh/server.md)**
 
-| 命令 | 看什么 | 开销 |
-|---|---|---|
-| [`mt.status()`](docs/zh/server.md#mtstatus关键指标) | 关键指标 | L1 |
-| [`mt.host()`](docs/zh/server.md#mthost机器和进程信息) | 机器和进程信息 | L1 |
-| [`mt.vars()`](docs/zh/server.md#mtvars运行参数) | 运行参数 | L1 |
-| [`mt.conns()`](docs/zh/server.md#mtconns连接来源) | 连接来源 | L2 (all L3) |
-| [`mt.pool()`](docs/zh/server.md#mtpool连出去的连接池) | 连出去的连接池 | L1 |
-| [`mt.users()`](docs/zh/server.md#mtusers用户和自定义角色) | 用户和自定义角色 | L2 |
-| [`mt.log()`](docs/zh/server.md#mtlog最近的日志) | 最近的日志 | L2 |
+| 命令 | 看什么 | 开销 | 适用 |
+|---|---|---|---|
+| [`mt.status()`](docs/zh/server.md#mtstatus关键指标) | 关键指标 | L1 | 全部\* |
+| [`mt.host()`](docs/zh/server.md#mthost机器和进程信息) | 机器和进程信息 | L1 | 全部\* |
+| [`mt.vars()`](docs/zh/server.md#mtvars运行参数) | 运行参数 | L1 | 全部\* |
+| [`mt.conns()`](docs/zh/server.md#mtconns连接来源) | 连接来源 | L2 (all L3) | 全部\* |
+| [`mt.pool()`](docs/zh/server.md#mtpool连出去的连接池) | 连出去的连接池 | L1 | 全部\* |
+| [`mt.users()`](docs/zh/server.md#mtusers用户和自定义角色) | 用户和自定义角色 | L2 | 全部 |
+| [`mt.log()`](docs/zh/server.md#mtlog最近的日志) | 最近的日志 | L2 | 全部\* |
 
 ## 生产上的保护
 

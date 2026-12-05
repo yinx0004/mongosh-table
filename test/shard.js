@@ -240,4 +240,6 @@ run('mongos: mt.desc samples per shard', function () {
 }, ['ok per-shard stats']);
 run('mongos: mt.shards help', function () { mt.help('shards'); }, ['mt.shards() — ', 'MySQL: sh.status()']);
 
+// mt.cmds() 里的 runsOn 和实际行为对得上（test/lib.js 的 topoCheck）
+run('topology labels: mongos', function () { topoCheck('mongos', 'zh'); }, ['topology labels match on mongos']);
 finish();
