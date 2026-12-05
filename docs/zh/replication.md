@@ -669,7 +669,7 @@ mt.balancer('shop.orders')         // 只看一个集合；传库名看这个库
 mt.balancer({hours: 168, n: 0})    // 最近 7 天的全部迁移
 ```
 
-最多读最近 2 万条记录，超过时表下注明。
+`config.changelog` 和 `config.actionlog` 只有 `_id` 索引，按时间查要扫整个集合。这里按写入顺序从新往旧读，读到这段时间之前的一条就停、关掉游标（多往前看 60 秒，因为各进程用自己的时钟写 `time`），服务端只多扫一批。最多读 2 万条，超过时截掉的是最早的，表下注明。
 
 | 字段 | 说明 |
 |---|---|
@@ -687,7 +687,7 @@ mt.balancer({hours: 168, n: 0})    // 最近 7 天的全部迁移
 
 ```
 > mt.balancer()
--- balancerStatus; config.settings / migrations / actionlog / changelog / collections {noBalance: true}
+-- balancerStatus; config.settings / migrations / collections {noBalance: true}; config.actionlog / changelog (newest first)
         balancer: off
          inRound: false
       migrations: 3 (success 2, failed 1)
