@@ -44,7 +44,7 @@ mt.config({checkThresholds: {longOps: [600, 3600]}})      // 改本会话的默�
 
 | 领域（`domain`） | 检查项 | 有问题时下一步看 |
 |---|---|---|
-| 分片集群 `sharding`（只在 mongos 上） | 配置服务器、分片、路由表刷新、其他 mongos、均衡器 | `mt.pool()`、`mt.shards()`、`mt.log()`、`mt.status()`、`mt.balancer()` |
+| 分片集群 `sharding`（mongos 和配置服务器上） | 配置服务器、配置服务器成员数、配置服务器提交点（直连配置服务器时）、分片、路由表刷新、其他 mongos、均衡器、近 24 小时的迁移、元数据规模、分布式锁 | `mt.pool()`、`mt.shards()`、`mt.log()`、`mt.status()`、`mt.balancer()`、`mt.repl()` |
 | 并发 `concurrency` | 写入被锁、读写并发票据、等锁队列、长时间运行的操作、等锁的操作、正在建的索引 | `mt.ps()`、`mt.locks()`、`mt.waits()`、`mt.builds()` |
 | 连接 `connections` | 连接数 | `mt.conns()` |
 | 事务 `transactions` | 长事务 | `mt.txns()` |
@@ -111,7 +111,7 @@ CRIT 1，WARN 6，OK 13，INFO 2 （逐个集合的检查：3/3 个集合）
 
 - 某一项查不了（比如没有权限）只把这一项标成 UNKNOWN，写上原因，其他项照常检查。
 - 逐库 / 逐集合的检查（profiler、TTL 超期、冗余索引、没被用过的索引、可回收空间）有一部分失败时：没发现问题也不报 OK，而是 UNKNOWN，value 写“查了 40/42 个集合，2 个失败”，advice 写第一个失败的集合和原因；有发现时照常 WARN，value 后面附上覆盖情况。列不出库（`listDatabases` 失败）时这几项都是 UNKNOWN。
-- SKIP 只表示不适用：单机上副本集相关的几项、存储引擎不是 WiredTiger 时的缓存两项。连的是 mongos 时检查的东西不一样，见下面的[在 mongos 上](#在-mongos-上)。
+- SKIP 只表示不适用：单机上副本集相关的几项、存储引擎不是 WiredTiger 时的缓存两项。连的是 mongos 或配置服务器时检查的东西不一样，见下面的[在 mongos 上](#在-mongos-上)和[在配置服务器上](#在配置服务器上)。
 - `{issues: true}` 显示 WARN、CRIT 和 UNKNOWN。
 - **领域的状态**取组内最坏的（CRIT > WARN > UNKNOWN > INFO > OK > SKIP）；组内有 UNKNOWN 或 SKIP 时，`detail` 另外写数量和原因，WARN 不会盖住 UNKNOWN。集合领域还写集合遍历查了几个集合，和检查项的个数分开。
 - **下一步**只列 CRIT、WARN 的领域，先 CRIT；命令按检查项写死在一张表里（上表最后一列），都是只读的诊断命令，L1 / L2 的在前；压力保护触发时 L3 的命令注明等压力缓解后再执行。会改东西的操作（`db.fsyncUnlock()`、`setParameter` 等）只在 `advice` 列里，带着前提，不进下一步。MongoTab 从不自动执行这些命令。
@@ -132,67 +132,158 @@ CRIT 1，WARN 6，OK 13，INFO 2 （逐个集合的检查：3/3 个集合）
 
 ### 在 mongos 上
 
-连到 mongos 时，`mt.check()` 只看这个 mongos 和它看到的集群：配置服务器、各分片能不能连上，路由表的刷新，其他 mongos 还在不在，均衡器。不进各分片：存储引擎、复制、集合、FCV、TTL 线程、profiler 这些 mongod 才有的项不出现，要连到各分片的主节点上再跑一次 `mt.check()`。
+连到 mongos 时，`mt.check()` 只看这个 mongos 和它看到的集群：配置服务器、各分片能不能连上，路由表的刷新，其他 mongos 还在不在，均衡器，以及配置服务器上的元数据（最近的迁移、规模、分布式锁）。不进各分片：存储引擎、复制、集合、FCV、TTL 线程、profiler 这些 mongod 才有的项不出现，要连到各分片的主节点上再跑一次 `mt.check()`。
 
 | 检查项 | 依据 | WARN | CRIT | 阈值键 |
 |---|---|---|---|---|
 | 配置服务器 | `connPoolStats` 里配置服务器那个副本集的成员（复制集监视器看到的）；`serverStatus` 的 `lastSeenConfigServerOpTime` 落后本机时间多久 | 有成员连不上；或落后 ≥ 30 秒 | 没有主节点或都连不上；或落后 ≥ 120 秒 | `cfgLag`（秒） |
-| 分片 | `listShards` 的每个分片，在 `connPoolStats` 里对应的副本集 | 有成员连不上（主节点正常） | 某个分片没有主节点或都连不上 | |
+| 分片 | `listShards` 的每个分片，在 `connPoolStats` 里对应的副本集 | 有成员连不上（主节点正常）；8.0 的 config shard（配置服务器兼做分片）是 INFO | 某个分片没有主节点或都连不上 | |
 | 路由表刷新 | `shardingStatistics.catalogCache` | INFO：正在刷新，或启动以来有刷新失败 | | |
 | 其他 mongos | `config.mongos` 的 `ping`（每个 mongos 每 10 秒写一次） | 24 小时以内 ping 过、但超过 1 分钟没 ping 了；还在 ping 的 mongos 版本不一致 | | |
+| 配置服务器成员数 | 复制集监视器里配置服务器的成员数（隐藏成员不在里面） | 少于 3 个 | | |
 | 均衡器 | `balancerStatus` | INFO：没开（`off`） | | |
+| 近 24 小时的迁移 | `config.changelog` 按 `$natural` 从新往旧读到 24 小时以前，`moveChunk.from` 的结果和 `moveChunk.error`（和 `mt.balancer()` 一样算） | 有失败的 | | |
+| 元数据规模 | `config.chunks`、`collections` 的条数，`changelog` 用了多少（`collStats`） | INFO：只列出来 | | |
+| 分布式锁 | 3.6～6.0：`config.locks` 里持有中的锁，持有者在 `config.lockpings` 里的 ping | 持有 ≥ 15 分钟 | 持有 ≥ 60 分钟 | `distLock`（秒） |
 | 长时间运行的操作、长事务 | `$currentOp {localOps: true}`：只看这个 mongos 上的请求和经它开的事务 | 同上表 | 同上表 | `longOps`、`txns` |
 | 连接数、启动警告 | 同上表 | | | |
 
-下面是 MongoDB 8.0 的分片集群，`sh2` 停了，另一个 mongos 也停了一分多钟：
+下面是 MongoDB 8.0 的分片集群，`sh2` 停了，另一个 mongos 也停了两分钟：
 
 ```
 > mt.check()
--- serverStatus, connPoolStats, getLog, $currentOp {localOps: true}; config servers: listShards, config.mongos, balancerStatus
+-- serverStatus, connPoolStats, getLog, $currentOp {localOps: true}; config servers: listShards, config.mongos, balancerStatus, config.changelog (newest first), collStats config.*, config.locks / lockpings
    host: mongos1
 version: 8.0.4
    role: mongos
- uptime: 1m 44s
+ uptime: 2m 31s
 mongos 上只看这个 mongos 自己，以及它连到的配置服务器、各分片能不能连上，不进各分片；存储引擎、复制、集合、FCV、TTL 线程、profiler 要连到各分片的主节点上用 mt.check() 看
-+----------+------------------+--------+------------------------------------------------------------------+----------------------------------------+
-| domain   | check            | status | value                                                            | advice                                 |
-+----------+------------------+--------+------------------------------------------------------------------+----------------------------------------+
-| 分片集群 | 配置服务器       | OK     | cfg：1/1 个成员连得上，有主节点，4s 前通信过                     |                                        |
-|          | 分片             | CRIT   | 3 个分片：sh2 都连不上                                           | mt.pool()；到这个分片上看 mt.repl()    |
-|          | 路由表刷新       | INFO   | 启动以来 StaleConfig 11 次，失败 8 次，等了 0s                   | mt.status() 看每秒的量                 |
-|          | 其他 mongos      | WARN   | 1 个在 ping；1 个超过 1 分钟没 ping：mongos2:27017 1m 40s        | 到那台机器上看 mongos 进程和日志       |
-|          | 均衡器           | INFO   | off                                                              | 确认不是有意关的后：sh.startBalancer() |
-| 并发     | 长时间运行的操作 | OK     | 没有超过 60 秒的                                                 |                                        |
-| 连接     | 连接数           | OK     | 4 / 16384 (0.0%)                                                 | mt.conns()                             |
-| 事务     | 长事务           | OK     | 没有开了 30 秒以上的                                             |                                        |
-| 实例配置 | 启动警告         | WARN   | 1 条：Access control is not enabled for the database. Read an... | mt.log({startup: true})                |
-+----------+------------------+--------+------------------------------------------------------------------+----------------------------------------+
++----------+------------------+--------+------------------------------------------------------------------+-------------------------------------------------+
+| domain   | check            | status | value                                                            | advice                                          |
++----------+------------------+--------+------------------------------------------------------------------+-------------------------------------------------+
+| 分片集群 | 配置服务器       | OK     | cfg：1/1 个成员连得上，有主节点，1s 前通信过                     |                                                 |
+|          | 配置服务器成员数 | WARN   | 1 个成员                                                         | 至少要 3 个能投票的成员，否则挂一个就没有主节点 |
+|          | 分片             | CRIT   | 3 个分片：sh2 都连不上                                           | mt.pool()；到这个分片上看 mt.repl()             |
+|          | 路由表刷新       | INFO   | 启动以来 StaleConfig 11 次，失败 8 次，等了 0s                   | mt.status() 看每秒的量                          |
+|          | 其他 mongos      | WARN   | 1 个在 ping；1 个超过 1 分钟没 ping：mongos2:27017 2m 8s         | 到那台机器上看 mongos 进程和日志                |
+|          | 均衡器           | INFO   | off，在一轮均衡里                                                | 确认不是有意关的后：sh.startBalancer()          |
+|          | 近 24 小时的迁移 | OK     | 2 次                                                             |                                                 |
+|          | 元数据规模       | INFO   | chunks 7（1.6 KB）；collections 2；changelog 13.6 KB / 200.0 MB  |                                                 |
+|          | 分布式锁         | SKIP   | 7.0 起 DDL 锁不在 config.locks 里                                |                                                 |
+| 并发     | 长时间运行的操作 | OK     | 没有超过 60 秒的                                                 |                                                 |
+| 连接     | 连接数           | OK     | 4 / 16384 (0.0%)                                                 | mt.conns()                                      |
+| 事务     | 长事务           | OK     | 没有开了 30 秒以上的                                             |                                                 |
+| 实例配置 | 启动警告         | WARN   | 1 条：Access control is not enabled for the database. Read an... | mt.log({startup: true})                         |
++----------+------------------+--------+------------------------------------------------------------------+-------------------------------------------------+
 
 ── 按领域 ──
-+----------+--------+------------------------------+--------+
-| domain   | status | checks                       | detail |
-+----------+--------+------------------------------+--------+
-| 分片集群 | CRIT   | CRIT 1，WARN 1，INFO 2，OK 1 |        |
-| 并发     | OK     | OK 1                         |        |
-| 连接     | OK     | OK 1                         |        |
-| 事务     | OK     | OK 1                         |        |
-| 实例配置 | WARN   | WARN 1                       |        |
-+----------+--------+------------------------------+--------+
++----------+--------+--------------------------------------+-------------------------------------------+
+| domain   | status | checks                               | detail                                    |
++----------+--------+--------------------------------------+-------------------------------------------+
+| 分片集群 | CRIT   | CRIT 1，WARN 2，INFO 3，OK 2，SKIP 1 | SKIP 1：7.0 起 DDL 锁不在 config.locks 里 |
+| 并发     | OK     | OK 1                                 |                                           |
+| 连接     | OK     | OK 1                                 |                                           |
+| 事务     | OK     | OK 1                                 |                                           |
+| 实例配置 | WARN   | WARN 1                               |                                           |
++----------+--------+--------------------------------------+-------------------------------------------+
 
 ── 下一步（只读的诊断命令，不会自动执行）──
   1. 分片集群（CRIT）：mt.pool()，mt.shards()
   2. 实例配置（WARN）：mt.log({startup: true})
-CRIT 1，WARN 2，OK 4，INFO 2
+CRIT 1，WARN 3，OK 5，INFO 3，SKIP 1
 ```
 
-- **不连各分片**：配置服务器和各分片能不能连上，看的是这个 mongos 的复制集监视器（`connPoolStats`）：停掉的分片、配置服务器很快就显示连不上，查一次只要几毫秒（3.6～8.0.4 实测）。读配置服务器的只有 `listShards`、`config.mongos`、`balancerStatus` 三条，都带 `maxTimeMS`。
-- **配置服务器的成员都连不上时**，这三条不发（实测要等满 `maxTimeMS`）：分片改从 `connPoolStats` 里取，并在 value 里写明；其他 mongos 和均衡器是 UNKNOWN，写“没查：配置服务器的成员都连不上”。有一条超时，后面的也不再等。
+- **不连各分片**：配置服务器和各分片能不能连上，看的是这个 mongos 的复制集监视器（`connPoolStats`）：停掉的分片、配置服务器很快就显示连不上，查一次只要几毫秒（3.6～8.0.4 实测）。读配置服务器的只有 `listShards`、`config.mongos`、`balancerStatus`，和元数据那几项的 `config.changelog`、`collStats`、`config.locks` / `config.lockpings`，都带 `maxTimeMS`。
+- **配置服务器的成员都连不上时**，这些都不发（实测要等满 `maxTimeMS`）：分片改从 `connPoolStats` 里取，并在 value 里写明；其他 mongos、均衡器和元数据那几项是 UNKNOWN，写“没查：配置服务器的成员都连不上”。有一条超时，后面的也不再等。
 - **配置服务器落后多久**是配置服务器的时间和本机时间比，两台机器的时钟差也算在里面。正常是几秒（mongos 每 10 秒和配置服务器通信一次）；配置服务器停着时一秒一秒涨。配置服务器停着时，4.0 上没分片的库照常读写，8.0.4 上没分片的库的 find 也会超时。
 - **8.0.4 上配置服务器停着时**，mongos 的 `$currentOp` 也要等满 `maxTimeMS`，长时间运行的操作和长事务是 UNKNOWN，`mt.check()` 大约多花一个 `maxTimeMS`；4.0 上照常返回。
 - **路由表刷新**的计数是启动以来累计的（8.0 正常启动后就有刷新失败），所以只作参考，不算问题；每秒的量看 [`mt.status()`](server.md#mtstatus关键指标) 的 `sharding.*`。
 - **其他 mongos**：超过 24 小时没 ping 的多半是早就下线的，记录留在 `config.mongos` 里不影响使用，只写个数，是 INFO。`_id` 是各 mongos 自己的主机名和端口。
 - **版本**：3.6 的 mongos 不支持 `$currentOp` 的 `localOps`，长时间运行的操作是 SKIP；4.2 起才能经 mongos 开事务，3.6、4.0 上长事务是 SKIP。
-- `{domain: 'sharding'}` 只看这一组；连 mongod 时这一组没有行。
+- **元数据**几项的说明见下面的[在配置服务器上](#在配置服务器上)，经 mongos 和直连配置服务器读的是同样的数据。
+- `{domain: 'sharding'}` 只看这一组；连 mongod（配置服务器除外）时这一组没有行。
+
+### 在配置服务器上
+
+直连配置服务器（副本集配置里 `configsvr: true`，3.6～8.0.4 都有）时，`mt.check()` 和副本集一样检查并发、连接、存储引擎、复制等，另外有分片集群一组，只看这个副本集和 `config` 库里的元数据；路由、各分片能不能连上、均衡器要连 mongos 看。
+
+| 检查项 | 依据 | WARN | CRIT | 阈值键 |
+|---|---|---|---|---|
+| 配置服务器成员数 | `replSetGetConfig` 里能投票的成员 | 少于 3 个：挂一个就可能没有主节点，元数据改不了（迁移、建删集合），新启动的 mongos 读不到路由表 | | |
+| 配置服务器提交点 | 主节点上 `replSetGetStatus` 的 `appliedOpTime` 和 `lastCommittedOpTime` 的差 | ≥ 30 秒 | ≥ 120 秒 | `cfgLag`（秒） |
+| 近 24 小时的迁移 | 同上一节 | 有失败的 | | |
+| 元数据规模 | 同上一节 | INFO：只列出来 | | |
+| 分布式锁 | 同上一节 | 持有 ≥ 15 分钟 | 持有 ≥ 60 分钟 | `distLock`（秒） |
+
+下面是 MongoDB 8.0 分片集群的配置服务器（单节点副本集）：
+
+```
+> mt.check()
+-- serverStatus, currentOp, replSetGetStatus, getLog, getParameter; per collection (maxColls 1000, budgetMs 30000): getIndexes, $collStats, $indexStats
+   host: cfg1
+version: 8.0.4
+   role: PRIMARY (cfg)
+ uptime: 45s
+-- config server: replSetGetConfig; on the primary: config.changelog (newest first), collStats config.chunks / collections / changelog, config.locks / lockpings
+配置服务器：分片集群一节只看这个副本集和 config 库的元数据；路由、各分片、均衡器要连 mongos 用 mt.check() 看
++----------+-----------------------+--------+------------------------------------------------------------------+-------------------------------------------------+
+| domain   | check                 | status | value                                                            | advice                                          |
++----------+-----------------------+--------+------------------------------------------------------------------+-------------------------------------------------+
+| 分片集群 | 配置服务器成员数      | WARN   | 1 个成员                                                         | 至少要 3 个能投票的成员，否则挂一个就没有主节点 |
+|          | 配置服务器提交点      | OK     | 提交点落后最新写入 0s                                            |                                                 |
+|          | 近 24 小时的迁移      | OK     | 2 次                                                             |                                                 |
+|          | 元数据规模            | INFO   | chunks 7（1.6 KB）；collections 2；changelog 13.6 KB / 200.0 MB  |                                                 |
+|          | 分布式锁              | SKIP   | 7.0 起 DDL 锁不在 config.locks 里                                |                                                 |
+| 并发     | 写入被锁（fsyncLock） | OK     | 未锁                                                             |                                                 |
+|          | 读写并发票据          | OK     | read 0/10, write 0/10                                            | mt.ps()                                         |
+|          | 等锁队列              | OK     | readers 0, writers 0                                             | mt.locks()                                      |
+|          | 长时间运行的操作      | OK     | 没有超过 60 秒的                                                 |                                                 |
+|          | 等锁的操作            | OK     | 0 个                                                             |                                                 |
+|          | 正在建的索引          | OK     | 0 个                                                             |                                                 |
+| 连接     | 连接数                | OK     | 40 / 16384 (0.2%)                                                | mt.conns()                                      |
+| 事务     | 长事务                | OK     | 没有开了 30 秒以上的                                             |                                                 |
+| 存储引擎 | 缓存使用率            | OK     | 0.0% (454.2 KB / 7.3 GB)                                         | mt.cache()                                      |
+|          | 缓存脏数据            | OK     | 0.0% (422.1 KB)                                                  | mt.status()                                     |
+|          | 磁盘空间（数据目录）  | OK     | 58.3% (48.2 GB / 82.7 GB)                                        | mt.dbs()                                        |
+| 复制     | 副本集成员            | OK     | 1 个成员，都正常                                                 | mt.repl()                                       |
+|          | 复制延迟              | OK     | 0s                                                               | mt.repl()                                       |
+|          | oplog 窗口            | INFO   | 39s，还没写满（用了 0.0%），时间太短估不出写满后能覆盖多久       | mt.oplog()                                      |
+| 实例配置 | 启动警告              | WARN   | 7 条：Access control is not enabled for the database. Read an... | mt.log({startup: true})                         |
+|          | FCV 版本              | OK     | FCV 8.0，二进制 8.0                                              |                                                 |
+|          | TTL 线程              | OK     | 运行中                                                           |                                                 |
+|          | profiler              | OK     | 没有库是 level 2                                                 |                                                 |
+| 集合     | TTL 超期              | SKIP   | 配置服务器上没有用户集合                                         |                                                 |
+|          | 冗余索引              | SKIP   | 配置服务器上没有用户集合                                         |                                                 |
+|          | 没被用过的索引        | SKIP   | 配置服务器上没有用户集合                                         |                                                 |
+|          | 可回收的磁盘空间      | SKIP   | 配置服务器上没有用户集合                                         |                                                 |
++----------+-----------------------+--------+------------------------------------------------------------------+-------------------------------------------------+
+
+── 按领域 ──
++----------+--------+------------------------------+--------------------------------------------------+
+| domain   | status | checks                       | detail                                           |
++----------+--------+------------------------------+--------------------------------------------------+
+| 分片集群 | WARN   | WARN 1，INFO 1，OK 2，SKIP 1 | SKIP 1：7.0 起 DDL 锁不在 config.locks 里        |
+| 并发     | OK     | OK 6                         |                                                  |
+| 连接     | OK     | OK 1                         |                                                  |
+| 事务     | OK     | OK 1                         |                                                  |
+| 存储引擎 | OK     | OK 3                         |                                                  |
+| 复制     | INFO   | INFO 1，OK 2                 |                                                  |
+| 实例配置 | WARN   | WARN 1，OK 3                 |                                                  |
+| 集合     | SKIP   | SKIP 4                       | SKIP 4：配置服务器上没有用户集合；集合遍历：没做 |
++----------+--------+------------------------------+--------------------------------------------------+
+
+── 下一步（只读的诊断命令，不会自动执行）──
+  1. 实例配置（WARN）：mt.log({startup: true})
+WARN 2，OK 18，INFO 2，SKIP 5
+```
+
+- **提交点**：mongos 读元数据用 majority，元数据的写（迁移、建删集合）也要等 majority，提交点卡住时它们会卡住，mongos 读到的也是旧的。配置服务器一直有写入（每个 mongos 每 10 秒写一次 `config.mongos`），没写入时两个值相等。只在主节点上算，从节点上是 SKIP。
+- **config 库的三项**只在主节点上读，从节点上是 SKIP（在主节点上看）。
+- **迁移**：`config.changelog` 是 200 MB 的 capped 集合，3.6～8.0.4 上都只有 `_id` 索引，按时间过滤或排序要扫整个集合。这里按 `$natural` 从新往旧读，读到 24 小时以前的一条就停、关掉游标，最多 2 万条；读满 2 万条时写“只读了最近 20000 条 changelog”和实际覆盖的时间，没发现失败是 INFO。各进程写 changelog 用自己的时间，24 小时的边界上可能差几秒。
+- **元数据规模**只是 `collStats` 里的条数和大小，不扫集合（经 mongos 和直连都是几毫秒）。块多到多少会出问题没有可靠的依据，所以只列出来；块的分布、jumbo 块看 [`mt.shards()`](replication.md#mtshards分片集群)（要扫全部块）。
+- **分布式锁**：3.6～6.0 的 DDL 和迁移拿的锁在 `config.locks` 里，`state` 不是 0 就是持有中（`{state: 1, process: 1}` 上有索引，最多读 100 条）。均衡器开着时没有一直持有的锁（3.6、4.0、5.0、6.0 实测）；迁移卡住时那个集合的锁一直持有，`process` 是 ConfigServer（3.6、4.0）或 config（5.0、6.0）。持有者每 30 秒在 `config.lockpings` 里 ping 一次；锁持有和 ping 都超过 `distLock` 的 WARN 线的持有者写出来，多半是已经不在了。`config.lockpings` 里没有它的不算：均衡器没开过时 ConfigServer 不写 `lockpings`（3.6、4.0 实测）。7.0 起没有 `config.locks`，这一项是 SKIP。
+- **逐个集合的检查**不看 admin、config、local，配置服务器上没有用户集合时这四项是 SKIP（“配置服务器上没有用户集合”），不写“查了 0/0 个集合”；8.0 的 config shard 有用户集合，照常查。
+- 不做会话的检查：`config.system.sessions` 不在配置服务器上，在各分片上（3.6～8.0.4 实测）。
 
 ## mt.ps()：正在执行的操作
 

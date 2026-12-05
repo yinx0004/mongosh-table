@@ -31,7 +31,8 @@ run('sh3 down: mt.check', function () {
   var out = capOut(function () { mt.check({ showCmd: false, maxCol: 0 }); });
   print(/\| 分片 +\| CRIT +\| 3 个分片：sh3 都连不上 /.test(out) ? 'shards crit' : out);
   print(/\| 配置服务器 +\| OK /.test(out) ? 'cfg ok' : out);
-  print(out.indexOf('分片集群（CRIT）：mt.pool()，mt.shards()') >= 0 ? 'next' : out);
+  // 6.0 起 shard.js 的 mt.balancer aborted 留下一条 aborted 的迁移，迁移那一项是 WARN，下一步多一个 mt.balancer()
+  print(/分片集群（CRIT）：mt\.pool\(\)，(mt\.balancer\(\)，)?mt\.shards\(\)\n/.test(out) ? 'next' : out);
 }, ['shards crit', 'cfg ok', 'next']);
 
 finish();

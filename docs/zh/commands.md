@@ -185,7 +185,7 @@ mt.ps() — 正在执行的操作    MySQL: SHOW PROCESSLIST
 | mongos | 只能连 mongos（分片集群） | `mt.shards()`、`mt.balancer()` |
 
 - **带 \* 的只看这个 mongos 自己**：在 mongos 上，`mt.status()`、`mt.host()`、`mt.mem()`、`mt.vars()`、`mt.cmdstats()`、`mt.log()` 读的是 mongos 进程自己的 `serverStatus`、`hostInfo`、参数和日志，`mt.conns()` 是连到这个 mongos 的客户端，`mt.pool()` 是它连出去的连接池，都不看各分片。其余标“全部”的命令经 mongos 时会查到各分片或整个集群，见各命令的说明。
-- **部分功能有条件**：`mt.hot()` 在 mongos 上没有各集合的写入速率；`mt.hot({history: true})` 要读 oplog，单机和 mongos 上这一部分不执行，`mt.bigops({history: true})` 在单机上也一样，其余照常。`mt.check()` 在单机上复制那一组是 SKIP；在 mongos 上只看这个 mongos 和它看到的集群（配置服务器、各分片能不能连上、其他 mongos、均衡器），不进各分片，存储引擎、复制、集合等 mongod 才有的项不出现，见 [mt.check() 在 mongos 上](activity.md#在-mongos-上)。
+- **部分功能有条件**：`mt.hot()` 在 mongos 上没有各集合的写入速率；`mt.hot({history: true})` 要读 oplog，单机和 mongos 上这一部分不执行，`mt.bigops({history: true})` 在单机上也一样，其余照常。`mt.check()` 在单机上复制那一组是 SKIP；在 mongos 上只看这个 mongos 和它看到的集群（配置服务器、各分片能不能连上、其他 mongos、均衡器、配置服务器上的元数据），不进各分片，存储引擎、复制、集合等 mongod 才有的项不出现，见 [mt.check() 在 mongos 上](activity.md#在-mongos-上)；直连配置服务器时多一组分片集群（成员数、提交点、元数据），见[在配置服务器上](activity.md#在配置服务器上)。
 - **CI 里核对**：每个命令在真实的单机（`test/auth.sh`）、副本集（`test/run.sh`）、mongos（`test/shard.sh`）上各执行一次，按 `mt.cmds()` 的标记，不适用的要被拒绝，适用的不能被拒绝。
 
 ## 压力保护

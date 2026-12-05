@@ -2542,7 +2542,11 @@ function msBase() {
     mongos: [{ _id: 'mongos1:27017', ping: new Date(msT0.getTime() - 5000), mongoVersion: '4.0.28' }, { _id: 'mongos2:27017', ping: new Date(msT0.getTime() - 8000), mongoVersion: '4.0.28' }],
     balancer: { ok: 1, mode: 'full', inBalancerRound: false },
     log: [],
-    ops: { inprog: [] }
+    ops: { inprog: [] },
+    changelog: { docs: [], capped: false },
+    cs_chunks: { ok: 1, count: 10, size: 2372 }, cs_collections: { ok: 1, count: 2 },
+    cs_changelog: { ok: 1, count: 21, size: 7350, maxSize: 209715200 },
+    locks: [], lockpings: []
   };
 }
 function msSim(x, opts) {
@@ -2574,6 +2578,10 @@ run('mt.check on mongos: healthy', function () {
     '路由表刷新': 'OK | 启动以来 StaleConfig 7 次，失败 0 次，等了 3s |',
     '其他 mongos': 'OK | 2 个在 ping |',
     '均衡器': 'OK | full |',
+    '配置服务器成员数': 'OK | 3 个成员 |',
+    '近 24 小时的迁移': 'OK | 没有迁移 |',
+    '元数据规模': 'INFO | chunks 10（2.3 KB）；collections 2；changelog 7.2 KB / 200.0 MB |',
+    '分布式锁': 'OK | 没有持有中的 |',
     '长时间运行的操作': 'OK | 没有超过 60 秒的 |',
     '连接数': 'OK | 10 / 1000 (1.0%) | mt.conns()',
     '长事务': 'SKIP | 4.2 起才能经 mongos 开事务 |',
@@ -2581,7 +2589,7 @@ run('mt.check on mongos: healthy', function () {
   }, ['| FCV 版本', '| 缓存使用率', '| 磁盘空间', '| TTL 线程', '| oplog', '| 副本集成员', '集合遍历', '检查不完整']));
   print(/role: mongos/.test(out) ? 'role' : out);
   print(out.indexOf('mongos 上只看这个 mongos 自己') >= 0 ? 'scope' : out);
-  print(/没有发现问题\nOK 8，SKIP 1$/.test(out) ? 'summary' : out);
+  print(/没有发现问题\nOK 11，INFO 1，SKIP 1$/.test(out) ? 'summary' : out);
 }, ['ok', 'role', 'scope', 'summary']);
 run('mt.check on mongos: shards', function () {
   var pool = { ok: 1, replicaSets: { cfg: msRs('cfg', 3, 0), sh1: msRs('sh1', 2, 2), sh2: msRs('sh2', 3, 1, false), sh3: msRs('sh3', 3, 1) } };
@@ -2600,9 +2608,13 @@ run('mt.check on mongos: config servers down', function () {
   // 配置服务器的成员都连不上：不读 listShards、config.mongos、balancerStatus（给的是会出错的值，读了就会露出来），分片取自 connPoolStats
   var out = msSim({ ssX: { sharding: { configsvrConnectionString: 'cfg/cfg-0:27017', lastSeenConfigServerOpTime: { ts: Timestamp(msSec - 50, 1), t: 1 } } },
     pool: { ok: 1, replicaSets: { cfg: msRs('cfg', 3, 3), sh1: msRs('sh1', 3, 0), sh2: msRs('sh2', 3, 0) } },
-    listShards: new Error('listShards was read'), mongos: new Error('config.mongos was read'), balancer: new Error('balancerStatus was read') });
+    listShards: new Error('listShards was read'), mongos: new Error('config.mongos was read'), balancer: new Error('balancerStatus was read'),
+    changelog: new Error('changelog was read'), cs_chunks: new Error('collStats was read'), locks: new Error('config.locks was read') });
   print(msWant(out, {
     '配置服务器': 'CRIT | cfg：0/3 个成员连得上，没有主节点，50s 前通信过 | mt.pool()；到配置服务器上看 mt.repl()',
+    '近 24 小时的迁移': 'UNKNOWN | 没查：配置服务器的成员都连不上 |',
+    '元数据规模': 'UNKNOWN | 没查：配置服务器的成员都连不上 |',
+    '分布式锁': 'UNKNOWN | 没查：配置服务器的成员都连不上 |',
     '分片': 'OK | 2 个分片，都有主节点（没读到 listShards，分片取自 connPoolStats） |',
     '其他 mongos': 'UNKNOWN | 没查：配置服务器的成员都连不上 |',
     '均衡器': 'UNKNOWN | 没查：配置服务器的成员都连不上 |'
@@ -2625,7 +2637,8 @@ run('mt.check on mongos: config lag and members', function () {
   'UNKNOWN | serverStatus 里没有 sharding.configsvrConnectionString |']);
 run('mt.check on mongos: listShards timeout', function () {
   // listShards 超时：分片取自 connPoolStats，后面读配置服务器的两项不再等
-  var out = msSim({ listShards: msTmo(), mongos: new Error('config.mongos was read'), balancer: new Error('balancerStatus was read') });
+  var out = msSim({ listShards: msTmo(), mongos: new Error('config.mongos was read'), balancer: new Error('balancerStatus was read'),
+    changelog: new Error('changelog was read'), cs_chunks: new Error('collStats was read'), locks: new Error('config.locks was read') });
   print(msWant(out, {
     '分片': 'OK | 2 个分片，都有主节点（没读到 listShards，分片取自 connPoolStats） |',
     '其他 mongos': 'UNKNOWN | 没查：前面的 listShards 已经超过 maxTimeMS（10000 ms） | 服务器可能很忙或读票据用完了：mt.ps()、mt.status()'
@@ -2664,6 +2677,86 @@ run('mt.check on mongos: refreshes, versions, ops', function () {
 }, ['INFO | 正在刷新 1 个；启动以来 StaleConfig 11 次，失败 18 次，等了 1m 30s | mt.status() 看每秒的量', 'SKIP | mongos 3.6 的 $currentOp 不支持 localOps |', 'no currentOp',
   'WARN | 1 个开了 30 秒以上，最长 2m 0s | mt.txns({secs: 30})', 'CRIT | 1 个超过 60 秒，最长 11m 40s | mt.ps({secs: 60})',
   'UNKNOWN | $currentOp 超过 maxTimeMS（10000 ms） |', 'domain', 'mongod none']);
+run('mt.check on mongos: config members, migrations, metadata, locks', function () {
+  var ago = function (sec) { return new Date(msT0.getTime() - sec * 1000); };
+  // 监视器里配置服务器只有一个成员
+  print(msRow(msSim({ pool: { ok: 1, replicaSets: { cfg: msRs('cfg', 1, 0), sh1: msRs('sh1', 3, 0), sh2: msRs('sh2', 3, 0) } } }), '配置服务器成员数'));
+  // 迁移：moveChunk.from 的 note、moveChunk.error；结果按从新到旧，报最新的一条错误
+  var mv = function (sec, what, d) { return { time: ago(sec), what: what, ns: 'shop.orders', details: d }; };
+  var docs = [mv(60, 'moveChunk.from', { note: 'aborted', errmsg: 'Data transfer error: ExceededTimeLimit: operation exceeded time limit while waiting for the recipient' }),
+    mv(120, 'moveChunk.error', { errmsg: 'chunk too big to move' }), mv(150, 'moveChunk.commit', {}), mv(180, 'moveChunk.from', { note: 'success' }), mv(200, 'split', {})];
+  print(msRow(msSim({ changelog: { docs: docs, capped: false } }), '近 24 小时的迁移'));
+  print(msRow(msSim({ changelog: { docs: [mv(3600, 'moveChunk.from', { note: 'success' })], capped: true } }), '近 24 小时的迁移'));
+  print(msRow(msSim({ changelog: msTmo() }), '近 24 小时的迁移'));
+  // 锁：最久的一把，持有者的 ping 很久没更新；阈值可改；7.0 起不查
+  var lk = function (id, sec, proc, why) { return { _id: id, state: 2, process: proc, when: ago(sec), why: why }; };
+  var locks = [lk('shop.orders', 1500, 'ConfigServer', 'Migrating chunk(s) in collection shop.orders'), lk('crm', 1000, 'sh1', 'movePrimary'), lk('shop.events', 950, 'sh3', 'split')];
+  var pings = [{ _id: 'ConfigServer', ping: ago(10) }, { _id: 'sh1', ping: ago(2000) }];   // sh3 不在 lockpings 里：不算很久没 ping
+  print(msRow(msSim({ locks: locks, lockpings: pings }), '分布式锁'));
+  print(msRow(msSim({ locks: [lk('shop', 4000, 'sh2', 'dropCollection')], lockpings: [] }), '分布式锁'));
+  print(msRow(msSim({ locks: locks, lockpings: pings }, { thresholds: { distLock: [3600, 7200] } }), '分布式锁'));
+  print(msRow(msSim({ ssX: { version: '7.0.2' }, locks: new Error('config.locks was read') }), '分布式锁'));
+  print(msRow(msSim({ cs_changelog: new Error('collStats failed') }), '元数据规模'));
+  // 8.0 的 config shard：配置服务器也是分片
+  print(msRow(msSim({ listShards: [{ _id: 'config', host: 'cfg/cfg-0:27017,cfg-1:27017,cfg-2:27017' }, { _id: 'sh1', host: 'sh1/sh1-0:27017' }] }), '分片'));
+}, ['INFO | 2 个分片，都有主节点；config 是配置服务器兼做的分片（config shard），它的负载会影响元数据的读写 |', 'WARN | 1 个成员 | 至少要 3 个能投票的成员，否则挂一个就没有主节点',
+  'WARN | 3 次，失败 2 次：aborted: Data transfer error: ExceededTimeLimit: operatio... | mt.balancer() 看每一次迁移和报错',
+  'INFO | 最近 1h 0m：1 次；只读了最近 20000 条 changelog |', 'UNKNOWN | find config.changelog 超过 maxTimeMS（10000 ms） |',
+  'WARN | 3 个持有中，最久 25m 0s shop.orders；sh1 很久没 ping | 还在跑就等它做完；持有者很久没 ping 的看它的日志',
+  'CRIT | 1 个持有中，最久 1h 6m shop |',
+  'OK | 3 个持有中，最久 25m 0s shop.orders |',
+  'SKIP | 7.0 起 DDL 锁不在 config.locks 里 |', 'UNKNOWN | collStats failed |']);
+// 直连配置服务器：_cfg 注入 serverStatus、副本集配置和状态、config 库的读取；只看分片集群这个领域
+function cfgSim(x, opts) {
+  var ss = { ok: 1, host: 'cfg-0:27017', version: '4.0.28', process: 'mongod', uptime: 86400, localTime: msT0, connections: { current: 10, available: 990 },
+    repl: { setName: 'cfg', ismaster: true, secondary: false } };
+  var m = Object.assign({ ss: ss, rsConf: { ok: 1, config: { _id: 'cfg', configsvr: true, members: [0, 1, 2].map(function (i) { return { _id: i, host: 'cfg-' + i + ':27017' }; }) } },
+    rsStatus: { ok: 1, optimes: { appliedOpTime: { ts: Timestamp(msSec - 1, 1), t: 1 }, lastCommittedOpTime: { ts: Timestamp(msSec - 2, 1), t: 1 } } } }, msBase(), x || {});
+  m.ss = Object.assign({}, ss, (x || {}).ssX || {});
+  delete m.ssX; delete m.pool; delete m.listShards; delete m.mongos; delete m.balancer;
+  Object.keys(m).forEach(function (k) { if (m[k] === undefined) delete m[k]; });   // undefined：不注入，读真的
+  return capOut(function () { mt.check(Object.assign({ showCmd: false, maxCol: 0, domain: 'sharding' }, opts || {}, { _cfg: m })); });
+}
+run('mt.check on a config server', function () {
+  var out = cfgSim();
+  print(msWant(out, {
+    '配置服务器成员数': 'OK | 3 个成员 |', '配置服务器提交点': 'OK | 提交点落后最新写入 1s |', '近 24 小时的迁移': 'OK | 没有迁移 |',
+    '元数据规模': 'INFO | chunks 10（2.3 KB）；collections 2；changelog 7.2 KB / 200.0 MB |', '分布式锁': 'OK | 没有持有中的 |'
+  }, ['| 分片 ', '| 其他 mongos', '| 均衡器', '| 路由表刷新']));
+  print(out.indexOf('配置服务器：分片集群一节只看这个副本集') >= 0 ? 'scope' : out);
+  // 一个成员能投票、两个不能；提交点落后 45 秒 / 3 分钟
+  var conf = { ok: 1, config: { _id: 'cfg', configsvr: true, members: [{ _id: 0, host: 'a:1' }, { _id: 1, host: 'b:1', votes: 0, priority: 0 }, { _id: 2, host: 'c:1', votes: 0, priority: 0 }] } };
+  out = cfgSim({ rsConf: conf, rsStatus: { ok: 1, optimes: { appliedOpTime: { ts: Timestamp(msSec, 1), t: 1 }, lastCommittedOpTime: { ts: Timestamp(msSec - 45, 1), t: 1 } } } });
+  print(msRow(out, '配置服务器成员数'));
+  print(msRow(out, '配置服务器提交点'));
+  print(msRow(cfgSim({ rsStatus: { ok: 1, optimes: { appliedOpTime: { ts: Timestamp(msSec, 1), t: 1 }, lastCommittedOpTime: { ts: Timestamp(msSec - 180, 1), t: 1 } } } }), '配置服务器提交点'));
+  // 从节点：提交点和 config 库都不在这里看（给的是会出错的值，读了就会露出来）
+  out = cfgSim({ ssX: { repl: { setName: 'cfg', ismaster: false, secondary: true } }, rsStatus: new Error('replSetGetStatus was read'),
+    changelog: new Error('changelog was read'), cs_chunks: new Error('collStats was read'), locks: new Error('config.locks was read') });
+  print(msWant(out, { '配置服务器提交点': 'SKIP | 只在主节点上算 |', '近 24 小时的迁移': 'SKIP | 在主节点上看 |', '分布式锁': 'SKIP | 在主节点上看 |' }, ['was read']));
+  // 读 changelog 超时：后面的 collStats、config.locks 不再等
+  out = cfgSim({ changelog: msTmo(), cs_chunks: new Error('collStats was read'), locks: new Error('config.locks was read') });
+  print(msWant(out, { '元数据规模': 'UNKNOWN | 没查：前面的 find config.changelog 已经超过 maxTimeMS（10000 ms） | 服务器可能很忙或读票据用完了：mt.ps()、mt.status()' }, ['was read']));
+  // 读不到副本集配置
+  print(msRow(cfgSim({ rsConf: new Error('not authorized on admin to execute command { replSetGetConfig: 1 }') }), '配置服务器成员数'));
+}, ['ok', 'scope', 'WARN | 3 个成员，1 个能投票 | 至少要 3 个能投票的成员', 'WARN | 提交点落后最新写入 45s | 多数派确认不了写入：mt.repl() 看各成员',
+  'CRIT | 提交点落后最新写入 3m 0s |', 'UNKNOWN | not authorized on admin to execute command { replSetGetConfig: 1 } |']);
+// changelog 从新往旧读：在测试库的 config.changelog（capped）里放 24 小时以前和以内的记录，读到以前的就停、关掉游标
+run('mt.check on a config server: changelog read', function () {
+  var cdb = db.getSiblingDB('config'), now = new Date(), docs = [];
+  cdb.changelog.drop();
+  cdb.createCollection('changelog', { capped: true, size: 10 * 1024 * 1024 });
+  for (var i = 0; i < 3000; i++) docs.push({ time: new Date(now.getTime() - (200000 - i * 10) * 1000), what: 'split', ns: 'x.y', details: {} });
+  for (var j = 0; j < 1500; j++) docs.push({ time: new Date(now.getTime() - (1500 - j) * 1000), what: j % 500 === 0 ? 'moveChunk.from' : 'split', ns: 'x.y', details: { note: j === 1000 ? 'aborted' : 'success', errmsg: j === 1000 ? 'boom' : undefined } });
+  cdb.changelog.insertMany(docs);
+  // 4.2 起看 config.changelog 上的空闲游标；之前没有 idleCursors，看打开的游标总数没有变多（后台的测试客户端也在开关游标）
+  var idle = function () { return db.getSiblingDB('admin').aggregate([{ $currentOp: { idleCursors: true } }, { $match: { type: 'idleCursor', ns: 'config.changelog' } }]).toArray().length; };
+  var newer = /^(4\.[2-9]|[5-9]\.)/.test(db.version()), open0 = db.serverStatus().metrics.cursor.open.total;
+  var out = cfgSim({ ssX: { localTime: now }, changelog: undefined });
+  print(msRow(out, '近 24 小时的迁移'));
+  print((newer ? idle() === 0 : db.serverStatus().metrics.cursor.open.total <= open0) ? 'cursor closed' : 'cursor left open');
+  cdb.changelog.drop();
+}, ['WARN | 3 次，失败 1 次：aborted: boom | mt.balancer() 看每一次迁移和报错', 'cursor closed']);
 run('mt.status: sharding', function () {
   var cc = function (stale, full, inc, failed, waitUs, act) { return { numActiveFullRefreshes: act || 0, numActiveIncrementalRefreshes: 0, countStaleConfigErrors: stale, countFullRefreshesStarted: full, countIncrementalRefreshesStarted: inc, countFailedRefreshes: failed, totalRefreshWaitTimeMicros: waitUs }; };
   var nh = function (fa, ft, aa) { return { find: { allShards: fa, manyShards: 0, oneShard: ft - fa, unsharded: 0 }, insert: { allShards: 0, manyShards: 0, oneShard: 0, unsharded: 0 }, aggregate: { allShards: 0, manyShards: 0, oneShard: 0, unsharded: aa } }; };

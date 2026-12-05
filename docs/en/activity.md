@@ -44,7 +44,7 @@ mt.config({checkThresholds: {longOps: [600, 3600]}})      // change the session'
 
 | Domain (`domain`) | Checks | Next when it has problems |
 |---|---|---|
-| `sharding` (mongos only) | config servers, shards, routing table refreshes, other mongos, balancer | `mt.pool()`, `mt.shards()`, `mt.log()`, `mt.status()`, `mt.balancer()` |
+| `sharding` (mongos and config servers) | config servers, config server members, config server commit point (on a config server), shards, routing table refreshes, other mongos, balancer, migrations in the last 24 hours, metadata size, distributed locks | `mt.pool()`, `mt.shards()`, `mt.log()`, `mt.status()`, `mt.balancer()`, `mt.repl()` |
 | `concurrency` | writes locked, read/write tickets, lock queue, long-running operations, operations waiting for locks, index builds | `mt.ps()`, `mt.locks()`, `mt.waits()`, `mt.builds()` |
 | `connections` | connections | `mt.conns()` |
 | `transactions` | long transactions | `mt.txns()` |
@@ -111,7 +111,7 @@ CRIT 1, WARN 6, OK 13, INFO 2 (per-collection checks: 3/3 collections)
 
 - A check that cannot run (e.g. no privilege) becomes UNKNOWN with the reason; the others still run.
 - When part of a per-database / per-collection check (profiler, TTL overdue, redundant indexes, unused indexes, reusable space) fails: if it found nothing it is UNKNOWN rather than OK, with "40/42 collections checked, 2 failed" as the value and the first failing collection and error as the advice; if it found problems it is WARN as usual with that note added to the value. If the databases cannot be listed (`listDatabases` fails) these checks are all UNKNOWN.
-- SKIP only means not applicable: replica set checks on a standalone, the two cache checks when the storage engine is not WiredTiger. On a mongos the checks are different; see [On a mongos](#on-a-mongos) below.
+- SKIP only means not applicable: replica set checks on a standalone, the two cache checks when the storage engine is not WiredTiger. On a mongos or a config server the checks are different; see [On a mongos](#on-a-mongos) and [On a config server](#on-a-config-server) below.
 - `{issues: true}` shows WARN, CRIT and UNKNOWN.
 - **A domain's status** is the worst in it (CRIT > WARN > UNKNOWN > INFO > OK > SKIP); when it has UNKNOWN or SKIP checks, `detail` adds how many and why, so WARN never hides UNKNOWN. The collections domain also gives how many collections the scan covered, apart from the number of checks.
 - **Next steps** list only CRIT and WARN domains, CRIT first. The commands come from a fixed table per check (the last column above), all read-only diagnostics, L1 / L2 first; when the pressure guard fires, L3 commands say to wait until the pressure eases. Actions that change things (`db.fsyncUnlock()`, `setParameter` and so on) stay in the `advice` column with their preconditions and never become next steps. MongoTab never runs any of them.
@@ -132,67 +132,158 @@ CRIT 1, WARN 6, OK 13, INFO 2 (per-collection checks: 3/3 collections)
 
 ### On a mongos
 
-On a mongos, `mt.check()` checks only that mongos and the cluster as it sees it: whether it can reach the config servers and each shard, routing table refreshes, whether the other mongos are still there, and the balancer. It does not look inside the shards: storage, replication, collections, FCV, the TTL thread and the profiler are mongod checks and are left out; run `mt.check()` again on each shard's primary.
+On a mongos, `mt.check()` checks only that mongos and the cluster as it sees it: whether it can reach the config servers and each shard, routing table refreshes, whether the other mongos are still there, the balancer, and the metadata on the config servers (recent migrations, size, distributed locks). It does not look inside the shards: storage, replication, collections, FCV, the TTL thread and the profiler are mongod checks and are left out; run `mt.check()` again on each shard's primary.
 
 | Check | Based on | WARN | CRIT | Threshold key |
 |---|---|---|---|---|
 | Config servers | the config server replica set's members in `connPoolStats` (as the replica set monitor sees them); how far `lastSeenConfigServerOpTime` in `serverStatus` is behind the local clock | a member unreachable; or ≥ 30 seconds behind | no primary or none reachable; or ≥ 120 seconds behind | `cfgLag` (seconds) |
-| Shards | each shard in `listShards`, and its replica set in `connPoolStats` | a member unreachable (the primary is fine) | a shard with no primary or none reachable | |
+| Shards | each shard in `listShards`, and its replica set in `connPoolStats` | a member unreachable (the primary is fine); an 8.0 config shard (the config server also acting as a shard) is INFO | a shard with no primary or none reachable | |
 | Routing table refreshes | `shardingStatistics.catalogCache` | INFO: refreshing now, or failed refreshes since startup | | |
 | Other mongos | `ping` in `config.mongos` (each mongos writes it every 10 seconds) | pinged in the last 24 hours but silent for over a minute; mixed versions among those still pinging | | |
+| Config server members | the config server members in the replica set monitor (hidden members are not listed there) | fewer than 3 | | |
 | Balancer | `balancerStatus` | INFO: off | | |
+| Migrations, last 24 hours | `config.changelog` read newest first by `$natural` until 24 hours back: the result of `moveChunk.from` and `moveChunk.error` (counted as `mt.balancer()` does) | any failed | | |
+| Metadata size | counts of `config.chunks` and `collections`, and how much of `changelog` is used (`collStats`) | INFO: listed only | | |
+| Distributed locks | 3.6–6.0: locks held in `config.locks`, and their holders' pings in `config.lockpings` | held ≥ 15 minutes | held ≥ 60 minutes | `distLock` (seconds) |
 | Long-running operations, long transactions | `$currentOp {localOps: true}`: only the requests on this mongos and the transactions started through it | as above | as above | `longOps`, `txns` |
 | Connections, startup warnings | as above | | | |
 
-A MongoDB 8.0 sharded cluster with `sh2` stopped, and another mongos stopped for over a minute:
+A MongoDB 8.0 sharded cluster with `sh2` stopped, and another mongos stopped for two minutes:
 
 ```
 > mt.check()
--- serverStatus, connPoolStats, getLog, $currentOp {localOps: true}; config servers: listShards, config.mongos, balancerStatus
+-- serverStatus, connPoolStats, getLog, $currentOp {localOps: true}; config servers: listShards, config.mongos, balancerStatus, config.changelog (newest first), collStats config.*, config.locks / lockpings
    host: mongos1
 version: 8.0.4
    role: mongos
- uptime: 1m 56s
+ uptime: 2m 32s
 On a mongos this checks only this mongos and whether it can reach the config servers and each shard; it does not look inside the shards. Storage, replication, collections, FCV, the TTL thread and the profiler: run mt.check() on each shard's primary
-+--------------+-------------------------+--------+------------------------------------------------------------------+---------------------------------------------------------+
-| domain       | check                   | status | value                                                            | advice                                                  |
-+--------------+-------------------------+--------+------------------------------------------------------------------+---------------------------------------------------------+
-| sharding     | Config servers          | OK     | cfg: 1/1 reachable, primary up, heard from 5s ago                |                                                         |
-|              | Shards                  | CRIT   | 3 shards: sh2 unreachable                                        | mt.pool(); mt.repl() on that shard                      |
-|              | Routing table refreshes | INFO   | since start: StaleConfig 11, failed 8, waited 0s                 | mt.status() for the rates                               |
-|              | Other mongos            | WARN   | 1 pinging; 1 silent for over a minute: mongos2:27017 1m 52s      | check the mongos process and log on that host           |
-|              | Balancer                | INFO   | off, in a balancing round                                        | if it was not turned off on purpose: sh.startBalancer() |
-| concurrency  | Long-running operations | OK     | none over 60 seconds                                             |                                                         |
-| connections  | Connections             | OK     | 4 / 16384 (0.0%)                                                 | mt.conns()                                              |
-| transactions | Long transactions       | OK     | none open 30 seconds or more                                     |                                                         |
-| config       | Startup warnings        | WARN   | 1 line: Access control is not enabled for the database. Read ... | mt.log({startup: true})                                 |
-+--------------+-------------------------+--------+------------------------------------------------------------------+---------------------------------------------------------+
++--------------+---------------------------+--------+------------------------------------------------------------------+----------------------------------------------------------------+
+| domain       | check                     | status | value                                                            | advice                                                         |
++--------------+---------------------------+--------+------------------------------------------------------------------+----------------------------------------------------------------+
+| sharding     | Config servers            | OK     | cfg: 1/1 reachable, primary up, heard from 1s ago                |                                                                |
+|              | Config server members     | WARN   | 1 member                                                         | with fewer than 3 voting members, losing one leaves no primary |
+|              | Shards                    | CRIT   | 3 shards: sh2 unreachable                                        | mt.pool(); mt.repl() on that shard                             |
+|              | Routing table refreshes   | INFO   | since start: StaleConfig 11, failed 7, waited 0s                 | mt.status() for the rates                                      |
+|              | Other mongos              | WARN   | 1 pinging; 1 silent for over a minute: mongos2:27017 2m 7s       | check the mongos process and log on that host                  |
+|              | Balancer                  | INFO   | off                                                              | if it was not turned off on purpose: sh.startBalancer()        |
+|              | Migrations, last 24 hours | OK     | 2 migrations                                                     |                                                                |
+|              | Metadata size             | INFO   | chunks 7 (1.6 KB); collections 2; changelog 13.6 KB / 200.0 MB   |                                                                |
+|              | Distributed locks         | SKIP   | from 7.0 DDL locks are not in config.locks                       |                                                                |
+| concurrency  | Long-running operations   | OK     | none over 60 seconds                                             |                                                                |
+| connections  | Connections               | OK     | 5 / 16384 (0.0%)                                                 | mt.conns()                                                     |
+| transactions | Long transactions         | OK     | none open 30 seconds or more                                     |                                                                |
+| config       | Startup warnings          | WARN   | 1 line: Access control is not enabled for the database. Read ... | mt.log({startup: true})                                        |
++--------------+---------------------------+--------+------------------------------------------------------------------+----------------------------------------------------------------+
 
 ── by domain ──
-+--------------+--------+------------------------------+--------+
-| domain       | status | checks                       | detail |
-+--------------+--------+------------------------------+--------+
-| sharding     | CRIT   | CRIT 1, WARN 1, INFO 2, OK 1 |        |
-| concurrency  | OK     | OK 1                         |        |
-| connections  | OK     | OK 1                         |        |
-| transactions | OK     | OK 1                         |        |
-| config       | WARN   | WARN 1                       |        |
-+--------------+--------+------------------------------+--------+
++--------------+--------+--------------------------------------+--------------------------------------------------+
+| domain       | status | checks                               | detail                                           |
++--------------+--------+--------------------------------------+--------------------------------------------------+
+| sharding     | CRIT   | CRIT 1, WARN 2, INFO 3, OK 2, SKIP 1 | SKIP 1: from 7.0 DDL locks are not in config.lo… |
+| concurrency  | OK     | OK 1                                 |                                                  |
+| connections  | OK     | OK 1                                 |                                                  |
+| transactions | OK     | OK 1                                 |                                                  |
+| config       | WARN   | WARN 1                               |                                                  |
++--------------+--------+--------------------------------------+--------------------------------------------------+
 
 ── next steps (read-only diagnostics, never run automatically) ──
   1. sharding (CRIT): mt.pool(), mt.shards()
   2. config (WARN): mt.log({startup: true})
-CRIT 1, WARN 2, OK 4, INFO 2
+CRIT 1, WARN 3, OK 5, INFO 3, SKIP 1
 ```
 
-- **It does not connect to the shards.** Whether the config servers and each shard are reachable comes from this mongos's replica set monitor (`connPoolStats`): a stopped shard or config server shows as unreachable soon after, and reading it takes a few milliseconds (measured on 3.6–8.0.4). Only three commands read the config servers, `listShards`, `config.mongos` and `balancerStatus`, each with `maxTimeMS`.
-- **When no config server member is reachable** those three are not sent (they were measured waiting out `maxTimeMS`): the shards are taken from `connPoolStats` instead, as the value says; other mongos and the balancer are UNKNOWN, "not checked: no config server member is reachable". After one of them times out, the rest are not waited on either.
+- **It does not connect to the shards.** Whether the config servers and each shard are reachable comes from this mongos's replica set monitor (`connPoolStats`): a stopped shard or config server shows as unreachable soon after, and reading it takes a few milliseconds (measured on 3.6–8.0.4). Only these read the config servers: `listShards`, `config.mongos`, `balancerStatus`, and `config.changelog`, `collStats` and `config.locks` / `config.lockpings` for the metadata checks, each with `maxTimeMS`.
+- **When no config server member is reachable** none of these is sent (they were measured waiting out `maxTimeMS`): the shards are taken from `connPoolStats` instead, as the value says; other mongos, the balancer and the metadata checks are UNKNOWN, "not checked: no config server member is reachable". After one of them times out, the rest are not waited on either.
 - **How far behind the config servers are** compares the config servers' time with the local clock, so any clock difference between the hosts is included. It is normally a few seconds (each mongos talks to the config servers every 10 seconds) and grows second by second while they are down. With the config servers down, reads and writes on unsharded databases kept working on 4.0, but a find on an unsharded database timed out on 8.0.4.
 - **On 8.0.4 with the config servers down**, `$currentOp` on the mongos also waits out `maxTimeMS`, so long-running operations and long transactions are UNKNOWN and `mt.check()` takes about one `maxTimeMS` longer; on 4.0 it returns as usual.
 - **Routing table refresh** counts are since startup (8.0 has failed refreshes right after a normal startup), so they are for reference and not a problem; the per-second numbers are `sharding.*` in [`mt.status()`](server.md#mtstatus-key-metrics).
 - **Other mongos**: one silent for over 24 hours has most likely been retired long ago; its record stays in `config.mongos` and does no harm, so only the count is shown, as INFO. `_id` is each mongos's own host name and port.
 - **Versions**: a 3.6 mongos has no `localOps` for `$currentOp`, so long-running operations are SKIP; transactions through mongos start in 4.2, so long transactions are SKIP on 3.6 and 4.0.
-- `{domain: 'sharding'}` shows only this group; on a mongod it has no rows.
+- The **metadata** checks are described under [On a config server](#on-a-config-server) below; through a mongos and directly on the config server they read the same data.
+- `{domain: 'sharding'}` shows only this group; on a mongod (other than a config server) it has no rows.
+
+### On a config server
+
+Connected directly to a config server (`configsvr: true` in the replica set configuration, present on 3.6–8.0.4), `mt.check()` checks concurrency, connections, storage, replication and so on as on any replica set, plus a sharding group that looks only at this replica set and the metadata in the `config` db; for routing, whether the shards are reachable, and the balancer, use a mongos.
+
+| Check | Based on | WARN | CRIT | Threshold key |
+|---|---|---|---|---|
+| Config server members | voting members in `replSetGetConfig` | fewer than 3: losing one can leave no primary, so metadata cannot change and a newly started mongos cannot read the routing table | | |
+| Config server commit point | on the primary, `appliedOpTime` minus `lastCommittedOpTime` from `replSetGetStatus` | ≥ 30 seconds | ≥ 120 seconds | `cfgLag` (seconds) |
+| Migrations, last 24 hours | as in the previous section | any failed | | |
+| Metadata size | as in the previous section | INFO: listed only | | |
+| Distributed locks | as in the previous section | held ≥ 15 minutes | held ≥ 60 minutes | `distLock` (seconds) |
+
+The config server (a one-node replica set) of a MongoDB 8.0 sharded cluster:
+
+```
+> mt.check()
+-- serverStatus, currentOp, replSetGetStatus, getLog, getParameter; per collection (maxColls 1000, budgetMs 30000): getIndexes, $collStats, $indexStats
+   host: cfg1
+version: 8.0.4
+   role: PRIMARY (cfg)
+ uptime: 38s
+-- config server: replSetGetConfig; on the primary: config.changelog (newest first), collStats config.chunks / collections / changelog, config.locks / lockpings
+config server: the sharding section covers only this replica set and the metadata in the config db; for routing, shards and the balancer run mt.check() on a mongos
++--------------+-----------------------------+--------+------------------------------------------------------------------+----------------------------------------------------------------+
+| domain       | check                       | status | value                                                            | advice                                                         |
++--------------+-----------------------------+--------+------------------------------------------------------------------+----------------------------------------------------------------+
+| sharding     | Config server members       | WARN   | 1 member                                                         | with fewer than 3 voting members, losing one leaves no primary |
+|              | Config server commit point  | OK     | the commit point is 0s behind the newest write                   |                                                                |
+|              | Migrations, last 24 hours   | OK     | 2 migrations                                                     |                                                                |
+|              | Metadata size               | INFO   | chunks 7 (1.6 KB); collections 2; changelog 13.6 KB / 200.0 MB   |                                                                |
+|              | Distributed locks           | SKIP   | from 7.0 DDL locks are not in config.locks                       |                                                                |
+| concurrency  | Writes locked (fsyncLock)   | OK     | not locked                                                       |                                                                |
+|              | Read/write tickets          | OK     | read 0/10, write 0/10                                            | mt.ps()                                                        |
+|              | Lock queue                  | OK     | readers 0, writers 0                                             | mt.locks()                                                     |
+|              | Long-running operations     | OK     | none over 60 seconds                                             |                                                                |
+|              | Lock waits                  | OK     | 0                                                                |                                                                |
+|              | Index builds                | OK     | 0                                                                |                                                                |
+| connections  | Connections                 | OK     | 39 / 16384 (0.2%)                                                | mt.conns()                                                     |
+| transactions | Long transactions           | OK     | none open 30 seconds or more                                     |                                                                |
+| storage      | Cache used                  | OK     | 0.0% (453.2 KB / 7.3 GB)                                         | mt.cache()                                                     |
+|              | Cache dirty                 | OK     | 0.0% (421.0 KB)                                                  | mt.status()                                                    |
+|              | Disk space (data directory) | OK     | 57.3% (47.3 GB / 82.6 GB)                                        | mt.dbs()                                                       |
+| replication  | Replica set members         | OK     | 1 member, all healthy                                            | mt.repl()                                                      |
+|              | Replication lag             | OK     | 0s                                                               | mt.repl()                                                      |
+|              | Oplog window                | INFO   | 35s, not full yet (0.0% used), too early to estimate how much... | mt.oplog()                                                     |
+| config       | Startup warnings            | WARN   | 7 lines: Access control is not enabled for the database. Read... | mt.log({startup: true})                                        |
+|              | FCV                         | OK     | FCV 8.0, binary 8.0                                              |                                                                |
+|              | TTL thread                  | OK     | running                                                          |                                                                |
+|              | Profiler                    | OK     | no database at level 2                                           |                                                                |
+| collections  | TTL overdue                 | SKIP   | a config server has no user collections                          |                                                                |
+|              | Redundant indexes           | SKIP   | a config server has no user collections                          |                                                                |
+|              | Unused indexes              | SKIP   | a config server has no user collections                          |                                                                |
+|              | Reusable disk space         | SKIP   | a config server has no user collections                          |                                                                |
++--------------+-----------------------------+--------+------------------------------------------------------------------+----------------------------------------------------------------+
+
+── by domain ──
++--------------+--------+------------------------------+------------------------------------------------------------------+
+| domain       | status | checks                       | detail                                                           |
++--------------+--------+------------------------------+------------------------------------------------------------------+
+| sharding     | WARN   | WARN 1, INFO 1, OK 2, SKIP 1 | SKIP 1: from 7.0 DDL locks are not in config.lo…                 |
+| concurrency  | OK     | OK 6                         |                                                                  |
+| connections  | OK     | OK 1                         |                                                                  |
+| transactions | OK     | OK 1                         |                                                                  |
+| storage      | OK     | OK 3                         |                                                                  |
+| replication  | INFO   | INFO 1, OK 2                 |                                                                  |
+| config       | WARN   | WARN 1, OK 3                 |                                                                  |
+| collections  | SKIP   | SKIP 4                       | SKIP 4: a config server has no user collections; collection s... |
++--------------+--------+------------------------------+------------------------------------------------------------------+
+
+── next steps (read-only diagnostics, never run automatically) ──
+  1. config (WARN): mt.log({startup: true})
+WARN 2, OK 18, INFO 2, SKIP 5
+```
+
+- **Commit point**: mongos reads metadata with majority read concern, and metadata writes (migrations, creating or dropping collections) wait for the majority too, so a stuck commit point stalls them and mongos reads stale metadata. A config server always has writes (each mongos writes `config.mongos` every 10 seconds); with no writes the two values are equal. Computed on the primary only; SKIP on a secondary.
+- **The three config db checks** read only on the primary; on a secondary they are SKIP (see them on the primary).
+- **Migrations**: `config.changelog` is a 200 MB capped collection with only the `_id` index on 3.6–8.0.4, so filtering or sorting on time scans all of it. Here it is read newest first by `$natural`, stopping at the first entry older than 24 hours and closing the cursor, at most 20,000 entries; when 20,000 are read, the value says "only the latest 20000 changelog entries were read" and the time they cover, and finding no failure is INFO. Each process writes the changelog with its own clock, so the 24-hour boundary may be off by a few seconds.
+- **Metadata size** is only the counts and sizes from `collStats`; no collection is scanned (a few milliseconds through a mongos or directly). There is no reliable figure for how many chunks is too many, so it is listed only; for the distribution and jumbo chunks see [`mt.shards()`](replication.md#mtshards-sharded-cluster) (which scans every chunk).
+- **Distributed locks**: on 3.6–6.0 the locks taken by DDL and migrations are in `config.locks`, held when `state` is not 0 (indexed on `{state: 1, process: 1}`, at most 100 read). With the balancer on there is no lock held all the time (measured on 3.6, 4.0, 5.0, 6.0); a stalled migration holds its collection's lock, with `process` ConfigServer (3.6, 4.0) or config (5.0, 6.0). Holders ping `config.lockpings` every 30 seconds; a holder whose lock and ping are both older than the `distLock` WARN line is named, as it is most likely gone. A holder with no entry in `config.lockpings` is not: ConfigServer writes none until the balancer has run (measured on 3.6 and 4.0). From 7.0 there is no `config.locks`, and this check is SKIP.
+- **The per-collection checks** leave out admin, config and local, so with no user collections on the config server their four checks are SKIP ("a config server has no user collections") instead of "0/0 collections checked"; an 8.0 config shard has user collections and is checked as usual.
+- Sessions are not checked: `config.system.sessions` is not on the config server but on the shards (measured on 3.6–8.0.4).
 
 ## mt.ps(): running operations
 
