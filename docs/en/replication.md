@@ -670,7 +670,7 @@ mt.balancer('shop.orders')         // one collection; a database name gives all 
 mt.balancer({hours: 168, n: 0})    // every migration in the last 7 days
 ```
 
-It reads at most the latest 20,000 records and says so when there are more.
+`config.changelog` and `config.actionlog` have only the `_id` index, so querying them by time scans the whole collection. They are read newest first in insertion order, and the read stops at the first entry before the period and closes the cursor (with a 60-second margin, as each process writes `time` with its own clock), so the server scans only one extra batch. At most 20,000 records are read; when there are more, the oldest are left out and a note says so.
 
 | Field | Meaning |
 |---|---|
@@ -688,7 +688,7 @@ On MongoDB 7.0, after two chunks of `shop.orders` moved to `sh2` and a manual mo
 
 ```
 > mt.balancer()
--- balancerStatus; config.settings / migrations / actionlog / changelog / collections {noBalance: true}
+-- balancerStatus; config.settings / migrations / collections {noBalance: true}; config.actionlog / changelog (newest first)
         balancer: off
          inRound: false
       migrations: 3 (success 2, failed 1)

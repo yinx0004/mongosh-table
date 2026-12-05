@@ -167,6 +167,24 @@ run('mt.balancer same time', function () {
   var out = capOut(function () { mt.balancer('mttie.c', { showCmd: false }); });   // changelog 是固定集合，删不掉；只有这里按 ns 看它
   print(/\| mttie\.c \| sh1 +\| sh2 \| 1 → 2 +\| +7 \| 700 B \| +0 \| success \|/.test(out) ? 'paired' : out);
 }, ['paired']);
+// changelog 只有 _id 索引：按 time 查要扫整个集合。先写 5000 条 3 小时前的记录，再写一次刚做完的迁移，
+// 看最近 1 小时：从新往旧读，读到 3 小时前的第一条就停，配置服务器上扫的文档数远少于 5000（原来按 time 倒序要扫整个集合）
+run('mt.balancer newest first', function () {
+  var cl = db.getSiblingDB('config').changelog, old = new Date(Date.now() - 3 * 3600000), now = new Date(), fill = [];
+  for (var i = 0; i < 5000; i++) fill.push({ _id: 'mtfill-' + i, time: old, what: 'mtfill', ns: 'mtfill.c', details: {} });
+  cl.insertMany(fill);
+  var dt = { min: { k: 1 }, max: { k: 2 }, from: 'sh1', to: 'sh2' };
+  cl.insertOne({ _id: 'mtscan-start', time: now, what: 'moveChunk.start', ns: 'mtscan.c', details: dt });
+  cl.insertOne({ _id: 'mtscan-from', time: now, what: 'moveChunk.from', ns: 'mtscan.c', details: Object.assign({ note: 'success' }, dt) });
+  var cfgHost = db.adminCommand({ getShardMap: 1 }).map.config.replace(/^[^/]*\//, '').split(',')[0];
+  var cs = new Mongo(cfgHost).getDB('admin'), scanned = function () {
+    var v = cs.runCommand({ serverStatus: 1 }).metrics.queryExecutor.scannedObjects;
+    return typeof v === 'number' ? v : v.toNumber ? v.toNumber() : Number(v);
+  };
+  var before = scanned(), out = capOut(function () { mt.balancer('mtscan.c', { hours: 1, showCmd: false }); }), n = scanned() - before;
+  print(/\| mtscan\.c \| sh1 +\| sh2 \| 1 → 2 +\|[^\n]*\| success \|/.test(out) ? 'row' : out);
+  print(n < 2500 ? 'scan bounded' : 'scannedObjects ' + n);
+}, ['row', 'scan bounded']);
 // 经 mongos 看不到各分片打开了多少文件：逐个集合查的命令照常出结果，表下写明打开文件数保护不可用
 run('mongos: mt.colls open file guard off', function () { mt.colls('shop', { showCmd: false }); }, [
   '| orders ', '打开文件数保护不可用（serverStatus 里没有 WiredTiger 打开的文件数：连的是 mongos，或者存储引擎不是 WiredTiger）']);
