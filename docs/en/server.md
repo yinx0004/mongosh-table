@@ -24,6 +24,10 @@ mt.status({interval: 0})    // one sample: opcounters totals since startup
 | `network/s.*` | Bytes in / out per second |
 | `mem.*` | Resident and virtual memory |
 | `cache.*` | WiredTiger cache: used, maximum, dirty |
+| `sharding.configLag` | how long since it last heard from the config servers: `lastSeenConfigServerOpTime` (the config servers' time) against the local clock, clock differences included; normally a few seconds |
+| `sharding.staleConfig/s` / `refreshes/s` / `failedRefreshes/s` / `refreshWaitMs/s` | routing table (`catalogCache`): StaleConfig errors, refreshes and failed refreshes, and milliseconds spent waiting for refreshes, per second; with `{interval: 0}` the totals since startup, the wait as a duration (`refreshWait`) |
+| `sharding.activeRefreshes` | routing table refreshes in progress |
+| `sharding.allShards` | for each kind of read or write, how many went to all shards out of how many, e.g. `find 3/24`: in the interval (since startup with `{interval: 0}`); kinds with none are left out, `0` when there are none at all. On a mongos from 4.0 |
 
 ```
 > mt.status()
@@ -51,6 +55,20 @@ activeClients.writers: 0
            cache.used: 22.2 MB
             cache.max: 7.3 GB
           cache.dirty: 11.0 MB
+```
+
+`sharding.*` shows only when `serverStatus` has a `sharding` section (every mongos does). Through a mongos, with the config servers down for about 50 seconds, `sharding.configLag` reached 50-odd seconds (measured on 3.6–8.0.4); the failed refresh total is not 0 right after a normal 8.0 startup, so look at the rates. For the full picture see [mt.check() on a mongos](activity.md#on-a-mongos). The extra lines on a mongos:
+
+```
+> mt.status()
+...
+        sharding.configLag: 2s
+    sharding.staleConfig/s: 0
+      sharding.refreshes/s: 0
+sharding.failedRefreshes/s: 0
+  sharding.refreshWaitMs/s: 0
+  sharding.activeRefreshes: 0
+        sharding.allShards: 0
 ```
 
 ## mt.host(): machine and process information

@@ -80,7 +80,7 @@ All read-only. Each prints the MongoDB command it actually runs first and takes 
 
 | Command | What it shows | Cost | Runs on |
 |---|---|---|---|
-| [`mt.check()`](docs/en/activity.md#mtcheck-health-check) | health check | L3 (quick L2) | mongod |
+| [`mt.check()`](docs/en/activity.md#mtcheck-health-check) | health check | L3 (quick L2) | all |
 | [`mt.ps()`](docs/en/activity.md#mtps-running-operations) | running operations | L2 | all |
 | [`mt.cursors()`](docs/en/activity.md#mtcursors-open-cursors) | open cursors | L2 | all |
 | [`mt.top()`](docs/en/activity.md#mttop-time-per-collection) | time per collection | L1 | mongod |

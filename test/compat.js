@@ -2092,7 +2092,7 @@ run('mt.check domains', function () {
 run('mt.check domain requests', function () {
   var ms = function () { var c = db.serverStatus().metrics.commands, n = function (k) { var v = c[k] ? c[k].total : 0; return v != null && v.toNumber ? v.toNumber() : Number(v); }; return { li: n('listIndexes'), lc: n('listCollections'), rs: n('replSetGetStatus'), gl: n('getLog') }; };
   var b = ms(), out = capOut(function () { try { mt.check({ domain: 'nope' }); } catch (e) { print(e.message); } }), a = ms();
-  print(/domain 可以是 'concurrency'、'connections'、'transactions'、'storage'、'replication'、'config'、'collections'（逗号隔开可以选几个），不是 nope/.test(out) && a.rs === b.rs && a.gl === b.gl ? 'ok bad domain' : JSON.stringify([b, a]) + out);
+  print(/domain 可以是 'sharding'、'concurrency'、'connections'、'transactions'、'storage'、'replication'、'config'、'collections'（逗号隔开可以选几个），不是 nope/.test(out) && a.rs === b.rs && a.gl === b.gl ? 'ok bad domain' : JSON.stringify([b, a]) + out);
   b = ms(); out = capOut(function () { mt.check({ domain: 'concurrency', showCmd: false }); }); a = ms();
   print(a.li === b.li && a.lc === b.lc && a.rs > b.rs && /\| 并发 /.test(out) && !/\| 集合 /.test(out) ? 'ok no scan' : JSON.stringify([b, a]) + out);
   b = ms(); out = capOut(function () { mt.check({ domain: 'collections', showCmd: false }); }); a = ms();
@@ -2522,6 +2522,160 @@ run('showCmd: names as JS literals, control chars escaped', function () {
   print(ex.indexOf('\x1b') < 0 && ex.indexOf('x\\u001b[2J') >= 0 ? 'ok cmd line' : JSON.stringify(ex));
 }, ['ok literal', 'ok cmd line']);
 run('reload', function () { load('mongotab.js'); t([{ ok: 1 }]); }, ['MongoTab ' + mt.version, '| ok |']);
+
+// mt.check() 在 mongos 上：_mongos 注入 serverStatus、connPoolStats、listShards、config.mongos、balancerStatus、getLog、$currentOp，
+// 不连真实的 mongos（真实的见 test/shard.sh）。行取 [status, value, advice]
+var msT0 = new Date(Date.UTC(2026, 11, 5, 8, 0, 0)), msSec = Math.floor(msT0.getTime() / 1000);
+function msRs(set, n, down, prim) {   // n 个成员，前 down 个连不上；prim = false 时没有主节点
+  var hs = [];
+  for (var i = 0; i < n; i++) hs.push({ addr: set + '-' + i + ':27017', ok: i >= down, ismaster: prim !== false && i === down });
+  return { hosts: hs };
+}
+function msBase() {
+  return {
+    ss: { ok: 1, host: 'mongos1:27017', version: '4.0.28', process: 'mongos', uptime: 86400, localTime: msT0,
+      connections: { current: 10, available: 990 },
+      sharding: { configsvrConnectionString: 'cfg/cfg-0:27017,cfg-1:27017,cfg-2:27017', lastSeenConfigServerOpTime: { ts: Timestamp(msSec - 3, 1), t: 1 } },
+      shardingStatistics: { catalogCache: { numActiveFullRefreshes: 0, numActiveIncrementalRefreshes: 0, countStaleConfigErrors: 7, countFailedRefreshes: 0, totalRefreshWaitTimeMicros: 2600000 } } },
+    pool: { ok: 1, replicaSets: { cfg: msRs('cfg', 3, 0), sh1: msRs('sh1', 3, 0), sh2: msRs('sh2', 3, 0) } },
+    listShards: [{ _id: 'sh1', host: 'sh1/sh1-0:27017,sh1-1:27017,sh1-2:27017' }, { _id: 'sh2', host: 'sh2/sh2-0:27017,sh2-1:27017,sh2-2:27017' }],
+    mongos: [{ _id: 'mongos1:27017', ping: new Date(msT0.getTime() - 5000), mongoVersion: '4.0.28' }, { _id: 'mongos2:27017', ping: new Date(msT0.getTime() - 8000), mongoVersion: '4.0.28' }],
+    balancer: { ok: 1, mode: 'full', inBalancerRound: false },
+    log: [],
+    ops: { inprog: [] }
+  };
+}
+function msSim(x, opts) {
+  x = x || {};
+  var m = Object.assign(msBase(), x);
+  if (x.ssX) m.ss = Object.assign(msBase().ss, x.ssX);
+  delete m.ssX;
+  return capOut(function () { mt.check(Object.assign({ showCmd: false, maxCol: 0 }, opts || {}, { _mongos: m })); });
+}
+function msRow(out, name) {
+  var l = out.split('\n').filter(function (x) { return x.indexOf('| ' + name + ' ') >= 0; })[0];
+  if (!l) return 'no row ' + name;
+  var c = l.split('|').slice(1, -1).map(function (v) { return v.trim(); });
+  return c.slice(-3).join(' | ').replace(/\s+$/, '');
+}
+function msWant(out, want, not) {
+  var bad = [];
+  Object.keys(want).forEach(function (k) { var r = msRow(out, k); if (r !== want[k]) bad.push(k + ': got ' + JSON.stringify(r) + ' want ' + JSON.stringify(want[k])); });
+  (not || []).forEach(function (x) { if (out.indexOf(x) >= 0) bad.push('unexpected ' + x); });
+  return bad.length ? bad.join('\n') + '\n' + out : 'ok';
+}
+var msTmo = function () { return new Error('operation exceeded time limit'); };
+mt.config({ lang: 'zh' });   // 前面有的测试留下了 en
+run('mt.check on mongos: healthy', function () {
+  var out = msSim();
+  print(msWant(out, {
+    '配置服务器': 'OK | cfg：3/3 个成员连得上，有主节点，3s 前通信过 |',
+    '分片': 'OK | 2 个分片，都有主节点 |',
+    '路由表刷新': 'OK | 启动以来 StaleConfig 7 次，失败 0 次，等了 3s |',
+    '其他 mongos': 'OK | 2 个在 ping |',
+    '均衡器': 'OK | full |',
+    '长时间运行的操作': 'OK | 没有超过 60 秒的 |',
+    '连接数': 'OK | 10 / 1000 (1.0%) | mt.conns()',
+    '长事务': 'SKIP | 4.2 起才能经 mongos 开事务 |',
+    '启动警告': 'OK | 没有 |'
+  }, ['| FCV 版本', '| 缓存使用率', '| 磁盘空间', '| TTL 线程', '| oplog', '| 副本集成员', '集合遍历', '检查不完整']));
+  print(/role: mongos/.test(out) ? 'role' : out);
+  print(out.indexOf('mongos 上只看这个 mongos 自己') >= 0 ? 'scope' : out);
+  print(/没有发现问题\nOK 8，SKIP 1$/.test(out) ? 'summary' : out);
+}, ['ok', 'role', 'scope', 'summary']);
+run('mt.check on mongos: shards', function () {
+  var pool = { ok: 1, replicaSets: { cfg: msRs('cfg', 3, 0), sh1: msRs('sh1', 2, 2), sh2: msRs('sh2', 3, 1, false), sh3: msRs('sh3', 3, 1) } };
+  var ls = ['sh1', 'sh2', 'sh3', 'sh4'].map(function (n) { return { _id: n, host: n + '/' + n + '-0:27017' }; });
+  var out = msSim({ pool: pool, listShards: ls });
+  print(msWant(out, { '分片': 'CRIT | 4 个分片：sh1 都连不上；sh2 没有主节点；sh3 有 1/3 个成员连不上；sh4 没有监视信息 | mt.pool()；到这个分片上看 mt.repl()' }));
+  print(out.indexOf('分片集群（CRIT）：mt.pool()，mt.shards()') >= 0 ? 'next' : out);
+  // 只有一个成员连不上：WARN；有没监视的：UNKNOWN，且写“检查不完整”
+  out = msSim({ pool: { ok: 1, replicaSets: { cfg: msRs('cfg', 3, 0), sh1: msRs('sh1', 3, 1), sh2: msRs('sh2', 3, 0) } } });
+  print(msRow(out, '分片'));
+  out = msSim({ pool: { ok: 1, replicaSets: { cfg: msRs('cfg', 3, 0), sh1: msRs('sh1', 3, 0) } } });
+  print(msRow(out, '分片'));
+  print(/检查不完整：1 项没查/.test(out) ? 'incomplete' : out);
+}, ['ok', 'next', 'WARN | 2 个分片：sh1 有 1/3 个成员连不上 | mt.pool()；到这个分片上看 mt.repl()', 'UNKNOWN | 2 个分片：sh2 没有监视信息 | mt.pool()', 'incomplete']);
+run('mt.check on mongos: config servers down', function () {
+  // 配置服务器的成员都连不上：不读 listShards、config.mongos、balancerStatus（给的是会出错的值，读了就会露出来），分片取自 connPoolStats
+  var out = msSim({ ssX: { sharding: { configsvrConnectionString: 'cfg/cfg-0:27017', lastSeenConfigServerOpTime: { ts: Timestamp(msSec - 50, 1), t: 1 } } },
+    pool: { ok: 1, replicaSets: { cfg: msRs('cfg', 3, 3), sh1: msRs('sh1', 3, 0), sh2: msRs('sh2', 3, 0) } },
+    listShards: new Error('listShards was read'), mongos: new Error('config.mongos was read'), balancer: new Error('balancerStatus was read') });
+  print(msWant(out, {
+    '配置服务器': 'CRIT | cfg：0/3 个成员连得上，没有主节点，50s 前通信过 | mt.pool()；到配置服务器上看 mt.repl()',
+    '分片': 'OK | 2 个分片，都有主节点（没读到 listShards，分片取自 connPoolStats） |',
+    '其他 mongos': 'UNKNOWN | 没查：配置服务器的成员都连不上 |',
+    '均衡器': 'UNKNOWN | 没查：配置服务器的成员都连不上 |'
+  }, ['was read']));
+  print(out.indexOf('分片集群（CRIT）：mt.pool()，mt.log()') >= 0 ? 'next' : out);
+}, ['ok', 'next']);
+run('mt.check on mongos: config lag and members', function () {
+  var lag = function (sec, opts) { return msRow(msSim({ ssX: { sharding: { configsvrConnectionString: 'cfg/cfg-0:27017', lastSeenConfigServerOpTime: { ts: Timestamp(msSec - sec, 1), t: 1 } } } }, opts), '配置服务器'); };
+  print(lag(45));
+  print(lag(150));
+  print(lag(15, { thresholds: { cfgLag: [10, 20] } }));
+  // 时钟差：配置服务器的时间比本机快，不写成负数
+  print(lag(-5));
+  print(msRow(msSim({ pool: { ok: 1, replicaSets: { cfg: msRs('cfg', 3, 1), sh1: msRs('sh1', 3, 0), sh2: msRs('sh2', 3, 0) } } }), '配置服务器'));
+  print(msRow(msSim({ pool: { ok: 1, replicaSets: { cfg: msRs('cfg', 3, 0, false), sh1: msRs('sh1', 3, 0), sh2: msRs('sh2', 3, 0) } } }), '配置服务器'));
+  print(msRow(msSim({ ssX: { sharding: {} } }), '配置服务器'));
+}, ['WARN | cfg：3/3 个成员连得上，有主节点，45s 前通信过 | mt.pool()；到配置服务器上看 mt.repl()',
+  'CRIT | cfg：3/3 个成员连得上，有主节点，2m 30s 前通信过 |', 'WARN | cfg：3/3 个成员连得上，有主节点，15s 前通信过 |', 'OK | cfg：3/3 个成员连得上，有主节点，0s 前通信过 |',
+  'WARN | cfg：2/3 个成员连得上，有主节点，3s 前通信过 |', 'CRIT | cfg：3/3 个成员连得上，没有主节点，3s 前通信过 |',
+  'UNKNOWN | serverStatus 里没有 sharding.configsvrConnectionString |']);
+run('mt.check on mongos: listShards timeout', function () {
+  // listShards 超时：分片取自 connPoolStats，后面读配置服务器的两项不再等
+  var out = msSim({ listShards: msTmo(), mongos: new Error('config.mongos was read'), balancer: new Error('balancerStatus was read') });
+  print(msWant(out, {
+    '分片': 'OK | 2 个分片，都有主节点（没读到 listShards，分片取自 connPoolStats） |',
+    '其他 mongos': 'UNKNOWN | 没查：前面的 listShards 已经超过 maxTimeMS（10000 ms） | 服务器可能很忙或读票据用完了：mt.ps()、mt.status()'
+  }, ['was read']));
+}, ['ok']);
+run('mt.check on mongos: other mongos and balancer', function () {
+  var ago = function (sec) { return new Date(msT0.getTime() - sec * 1000); };
+  print(msRow(msSim({ mongos: [{ _id: 'mongos1:27017', ping: ago(5), mongoVersion: '4.0.28' }, { _id: 'mongos2:27017', ping: ago(8), mongoVersion: '4.2.24' },
+    { _id: 'mongos3:27017', ping: ago(300), mongoVersion: '4.0.28' }, { _id: 'old:27017', ping: ago(3 * 86400), mongoVersion: '3.6.23' }] }), '其他 mongos'));
+  print(msRow(msSim({ mongos: [{ _id: 'mongos1:27017', ping: ago(5), mongoVersion: '4.0.28' }, { _id: 'old:27017', ping: ago(3 * 86400), mongoVersion: '3.6.23' }] }), '其他 mongos'));
+  print(msRow(msSim({ mongos: [{ _id: 'mongos1:27017', ping: ago(5), mongoVersion: '4.0.28' }, { _id: 'mongos2:27017', ping: ago(6), mongoVersion: '4.2.24' }] }), '其他 mongos'));
+  print(msRow(msSim({ mongos: [] }), '其他 mongos'));
+  print(msRow(msSim({ balancer: { ok: 1, mode: 'off', inBalancerRound: true } }), '均衡器'));
+  var out = msSim({ mongos: [{ _id: 'mongos1:27017', ping: ago(5), mongoVersion: '4.0.28' }, { _id: 'mongos3:27017', ping: ago(300), mongoVersion: '4.0.28' }] });
+  // 没有合适的只读命令时不写下一步，但也不说没有问题
+  print(/分片集群（WARN）/.test(out) || /没有发现问题/.test(out) ? 'bad next:\n' + out : 'no next line');
+}, ['WARN | 2 个在 ping；1 个超过 1 分钟没 ping：mongos3:27017 5m 0s；1 个超过 24 小时没 ping（多半已下线）；版本不一致：4.0.28、4.2.24 | 到那台机器上看 mongos 进程和日志',
+  'INFO | 1 个在 ping；1 个超过 24 小时没 ping（多半已下线） |', 'WARN | 2 个在 ping；版本不一致：4.0.28、4.2.24 | 确认是不是升级做到一半',
+  'UNKNOWN | config.mongos 是空的 |', 'INFO | off，在一轮均衡里 | 确认不是有意关的后：sh.startBalancer()', 'no next line']);
+run('mt.check on mongos: refreshes, versions, ops', function () {
+  print(msRow(msSim({ ssX: { shardingStatistics: { catalogCache: { numActiveFullRefreshes: 1, numActiveIncrementalRefreshes: 0, countStaleConfigErrors: 11, countFailedRefreshes: 18, totalRefreshWaitTimeMicros: 90000000 } } } }), '路由表刷新'));
+  // 3.6 的 mongos 没有 localOps：不查 $currentOp（给的 ops 会出错，读了就会露出来）
+  var out = msSim({ ssX: { version: '3.6.23' }, ops: new Error('currentOp was run') });
+  print(msRow(out, '长时间运行的操作'));
+  print(out.indexOf('currentOp was run') < 0 ? 'no currentOp' : out);
+  var txn = { client: '10.0.0.5:50000', active: false, type: 'idleSession', lsid: { id: 'a' }, transaction: { timeOpenMicros: 120000000, parameters: { txnNumber: 1 } } };
+  var slow = { client: '10.0.0.6:50000', active: true, secs_running: 700, command: { find: 'orders' } };
+  out = msSim({ ssX: { version: '4.2.24' }, ops: { inprog: [txn, slow] } });
+  print(msRow(out, '长事务'));
+  print(msRow(out, '长时间运行的操作'));
+  print(msRow(msSim({ ssX: { version: '8.0.4' }, ops: msTmo() }), '长事务'));
+  // 只选分片集群这个领域；mongod 上选它没有行
+  out = msSim({}, { domain: 'sharding' });
+  print(out.indexOf('连接数') < 0 && out.indexOf('配置服务器') >= 0 ? 'domain' : out);
+  print(capOut(function () { mt.check({ showCmd: false, domain: 'sharding' }); }).indexOf('没有要显示的项') >= 0 ? 'mongod none' : 'mongod has rows');
+}, ['INFO | 正在刷新 1 个；启动以来 StaleConfig 11 次，失败 18 次，等了 1m 30s | mt.status() 看每秒的量', 'SKIP | mongos 3.6 的 $currentOp 不支持 localOps |', 'no currentOp',
+  'WARN | 1 个开了 30 秒以上，最长 2m 0s | mt.txns({secs: 30})', 'CRIT | 1 个超过 60 秒，最长 11m 40s | mt.ps({secs: 60})',
+  'UNKNOWN | $currentOp 超过 maxTimeMS（10000 ms） |', 'domain', 'mongod none']);
+run('mt.status: sharding', function () {
+  var cc = function (stale, full, inc, failed, waitUs, act) { return { numActiveFullRefreshes: act || 0, numActiveIncrementalRefreshes: 0, countStaleConfigErrors: stale, countFullRefreshesStarted: full, countIncrementalRefreshesStarted: inc, countFailedRefreshes: failed, totalRefreshWaitTimeMicros: waitUs }; };
+  var nh = function (fa, ft, aa) { return { find: { allShards: fa, manyShards: 0, oneShard: ft - fa, unsharded: 0 }, insert: { allShards: 0, manyShards: 0, oneShard: 0, unsharded: 0 }, aggregate: { allShards: 0, manyShards: 0, oneShard: 0, unsharded: aa } }; };
+  var ssOf = function (sec, st) { return Object.assign({ ok: 1, host: 'mongos1:27017', version: '4.0.28', process: 'mongos', pid: 7, uptime: 100 + sec, localTime: new Date(msT0.getTime() + sec * 1000),
+    opcounters: {}, connections: { current: 3, available: 997 }, sharding: { configsvrConnectionString: 'cfg/cfg-0:27017', lastSeenConfigServerOpTime: { ts: Timestamp(msSec + sec - 4, 1), t: 1 } } }, st); };
+  var s1 = ssOf(0, { shardingStatistics: { catalogCache: cc(7, 6, 4, 0, 1000000), numHostsTargeted: nh(0, 10, 0) } });
+  var s2 = ssOf(10, { shardingStatistics: { catalogCache: cc(27, 8, 7, 1, 3000000, 1), numHostsTargeted: nh(3, 34, 2) } });
+  print(capOut(function () { mt.status({ showCmd: false, _samples: [s1, s2] }); }));
+  print('---');
+  print(capOut(function () { mt.status({ showCmd: false, interval: 0, _samples: [s1] }); }));
+}, ['sharding.configLag: 4s', 'sharding.staleConfig/s: 2', 'sharding.refreshes/s: 0.5', 'sharding.failedRefreshes/s: 0.1', 'sharding.refreshWaitMs/s: 200',
+  'sharding.activeRefreshes: 1', 'sharding.allShards: find 3/24, aggregate 0/2', 'sharding.staleConfig: 7', 'sharding.refreshes: 10', 'sharding.refreshWait: 1s', 'sharding.allShards: find 0/10']);
 
 // mt.cmds() 里的 runsOn 和实际行为对得上（test/lib.js 的 topoCheck）
 run('topology labels: rs', function () { topoCheck('rs', 'zh'); }, ['topology labels match on rs']);

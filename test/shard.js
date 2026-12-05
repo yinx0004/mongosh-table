@@ -213,11 +213,11 @@ run('mongos: mt.cursors', function () {
   c.close();
 }, ['one per shard', 'clean command']);
 run('mongos: mongod-only commands', function () {
-  ['check', 'engine', 'qstats', 'profile', 'rsconf', 'flow', 'initialSync', 'bigops', 'digest', 'waits'].forEach(function (k) {
+  ['engine', 'qstats', 'profile', 'rsconf', 'flow', 'initialSync', 'bigops', 'digest', 'waits'].forEach(function (k) {
     var out = capOut(function () { mt[k]({ interval: 0 }); });
     print(/当前连的是 mongos/.test(out) ? k + ': mongos message' : k + ': ' + out);
   });
-}, ['check: mongos message', 'engine: mongos message', 'qstats: mongos message', 'profile: mongos message', 'rsconf: mongos message', 'flow: mongos message', 'initialSync: mongos message', 'bigops: mongos message', 'digest: mongos message', 'waits: mongos message']);
+}, ['engine: mongos message', 'qstats: mongos message', 'profile: mongos message', 'rsconf: mongos message', 'flow: mongos message', 'initialSync: mongos message', 'bigops: mongos message', 'digest: mongos message', 'waits: mongos message']);
 // mongos 连出去的连接池：各分片和配置服务器都在表里（sh3 没连接也会从复制集监视器列出来），都是主节点；除了连接池参数的作用范围，没有别的提示
 run('mongos: mt.pool', function () {
   db.getSiblingDB('shop').orders.find({ customerId: { $gt: 0 } }).itcount();
@@ -239,6 +239,21 @@ run('mongos: mt.desc samples per shard', function () {
   print(shards.length >= 2 && out.indexOf('aggregate([{$sample: {size: 1000}}])') >= 0 && new RegExp('\\n +count: ' + sum + '\\n').test(out) ? 'ok per-shard stats' : shards.length + ' ' + sum + '\n' + out);
 }, ['ok per-shard stats']);
 run('mongos: mt.shards help', function () { mt.help('shards'); }, ['mt.shards() — ', 'MySQL: sh.status()']);
+// mt.check() 在 mongos 上：只看这个 mongos 和它看到的集群；均衡器是 shard.sh 关掉的；mongod 才有的项不出现
+run('mongos: mt.check', function () {
+  var out = capOut(function () { mt.check({ showCmd: false, maxCol: 0 }); });
+  print(/role: mongos/.test(out) && out.indexOf('mongos 上只看这个 mongos 自己') >= 0 ? 'head' : out);
+  print(/\| 配置服务器 +\| OK +\| cfg：1\/1 个成员连得上，有主节点，\d+s 前通信过 /.test(out) ? 'cfg ok' : out);
+  print(/\| 分片 +\| OK +\| 3 个分片，都有主节点 /.test(out) ? 'shards ok' : out);
+  print(/\| 其他 mongos +\| OK +\| 1 个在 ping /.test(out) ? 'routers ok' : out);
+  print(/\| 均衡器 +\| INFO +\| off /.test(out) ? 'balancer off' : out);
+  print(/\| 长时间运行的操作 +\| (OK|SKIP) /.test(out) && /\| 连接数 +\| OK /.test(out) ? 'ops conns' : out);
+  print(!/\| (FCV 版本|缓存使用率|磁盘空间|副本集成员|TTL 线程|profiler) /.test(out) ? 'no mongod rows' : out);
+  out = capOut(function () { mt.status({ showCmd: false, interval: 0 }); });
+  // numHostsTargeted 4.0 起才有，3.6 没有 allShards 这一行
+  var v36 = db.version().indexOf('3.6') === 0;
+  print(/\n +sharding\.configLag: \d+s\n/.test(out) && /\n +sharding\.staleConfig: \d+\n/.test(out) && /\n +sharding\.allShards: /.test(out) !== v36 ? 'status sharding' : out);
+}, ['head', 'cfg ok', 'shards ok', 'routers ok', 'balancer off', 'ops conns', 'no mongod rows', 'status sharding']);
 
 // mt.cmds() 里的 runsOn 和实际行为对得上（test/lib.js 的 topoCheck）
 run('topology labels: mongos', function () { topoCheck('mongos', 'zh'); }, ['topology labels match on mongos']);

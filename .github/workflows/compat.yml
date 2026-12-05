@@ -91,7 +91,8 @@ jobs:
 
   # mt.shards(), mt.balancer(), mt.pool() and the mongos behaviour of the others, on a
   # throwaway sharded cluster (config server, three shards, mongos; see
-  # test/shard.sh), then again with one shard stopped (test/shard-down.js).
+  # test/shard.sh), then again with one shard stopped (test/shard-down.js) and
+  # with the config server stopped as well (test/shard-cfgdown.js).
   sharded:
     name: sharded ${{ matrix.mongodb }} / ${{ matrix.shell }}
     runs-on: ubuntu-latest
