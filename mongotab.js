@@ -22,7 +22,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '1.0.2';
+  var VERSION = '1.1.0';
   var MARK = '__mongotab__';
 
   // mongosh 跑在 Node 上，有 globalThis / process / Intl；老的 mongo shell 都没有：
