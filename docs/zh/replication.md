@@ -505,7 +505,7 @@ bufferGrowth/s: 147.0 KB
 
 ## mt.oplog()：oplog 窗口
 
-相当于 `SHOW BINARY LOGS`，和 `rs.printReplicationInfo()` 看的是同一件事：oplog 能覆盖多长时间。只能在副本集成员上执行。
+相当于 `SHOW BINARY LOGS`，和 `rs.printReplicationInfo()` 看的是同一件事：oplog 能覆盖多长时间。后面再列出影响 oplog 截断的状态和参数。只能在副本集成员上执行。
 
 | 字段 | 说明 |
 |---|---|
@@ -520,19 +520,76 @@ bufferGrowth/s: 147.0 KB
 
 ```
 > mt.oplog()
--- rs.printReplicationInfo()
- maxLogical: 1.4 GB
-usedLogical: 9.5 MB
-       fill: 0.7%
-       disk: 1.4 MB
- firstEvent: 2026-11-22 10:32:04
-  lastEvent: 2026-11-22 10:32:19
-     window: 15s (0.00 h)
-        now: 2026-11-22 10:32:31.489
-oplog 还没写满（用了 0.7%）：窗口是从最早一条到现在，还会变长；不到 1 小时，估不出写满后能覆盖多久
+-- rs.printReplicationInfo(); rs.status(); db.serverStatus(); getCmdLineOpts; getParameter: '*'; local dbStats
+ maxLogical: 50.0 MB
+usedLogical: 1.3 KB
+       fill: 0.0%
+       disk: 32.0 KB
+ firstEvent: 2026-12-05 09:37:08
+  lastEvent: 2026-12-05 09:37:20
+     window: 12s (0.00 h)
+        now: 2026-12-05 09:37:29.081
+oplog 还没写满（用了 0.0%）：窗口是从最早一条到现在，还会变长；不到 1 小时，估不出写满后能覆盖多久
+
+── oplog 截断 ──
+        commitPoint: 2026-12-05 09:37:20（落后最新一条 0s）
+   stableCheckpoint: 2026-12-05 09:37:20（落后最新一条 0s）
+majorityReadConcern: 开
+        truncations: 0 次，共 0 ms（启动以来，已运行 29s）
+                 fs: 已用 46.5 GB / 85.5 GB（54.3%）；oplog 在磁盘上 32.0 KB（占 0.0%）
+startup.oplogSizeMB: 50
 ```
 
-示例是刚建好的副本集，所以窗口只有几十秒，`mt.check()` 里这一项是 INFO 而不是 CRIT。生产环境 oplog 写满以后，窗口一般要有几十个小时以上。
+示例是刚建好的副本集（`--oplogSize 50`），所以窗口只有十几秒，`mt.check()` 里这一项是 INFO 而不是 CRIT。生产环境 oplog 写满以后，窗口一般要有几十个小时以上。
+
+### oplog 截断
+
+oplog 写满以后应该从最旧的开始删，`fill` 停在 100% 左右。它一直超出上限、窗口越来越长时，要看是什么挡住了截断。这一段总是列出，每样单独读，读不到（没有权限、命令失败）只在那一行写原因：
+
+| 字段 | 说明 |
+|---|---|
+| `commitPoint` | majority 提交点（`rs.status()` 的 `optimes.lastCommittedOpTime`）和它落后最新一条多久 |
+| `stableCheckpoint` | 稳定 checkpoint（4.0 是 `lastStableCheckpointTimestamp`，4.2 起是 `lastStableRecoveryTimestamp`；3.6 没有）和它落后最新一条多久 |
+| `majorityReadConcern` | majority 读关注开没开（`serverStatus().storageEngine.supportsCommittedReads`） |
+| `minRetentionHours` | 4.4 起设了 `oplogMinRetentionHours` 才有：当前值，`replSetResizeOplog` 改的也算 |
+| `truncations` | 启动以来截断了几次、共花多久（`serverStatus().oplogTruncation`）。官方 3.6～8.0 都有这一段，没有时写明 |
+| `fs` | `local` 所在文件系统的已用 / 总量（`local` 的 `dbStats`），oplog 占了磁盘的多少 |
+| `startup.oplogSizeMB` | 启动时配的大小（`getCmdLineOpts`）；没设时写默认值怎么算；和现在的上限不同时说明用 `replSetResizeOplog` 改过 |
+| `params.*` | 官方的截断参数里改过默认值的（`minOplogTruncationPoints` 等，4.2 起） |
+| `otherParams.*` | 名字带 oplog、不在官方 3.6～8.0 参数名单里的参数，原样列出。多半是定制版本加的，可能改变 oplog 的上限规则；官方版本上没有这一项 |
+
+`fill` 超过 110% 时，提示说是什么挡住了截断，按顺序：
+
+1. **提交点**：落后最新一条超过窗口的一半（至少 10 秒）。官方 4.0 起 oplog 不删提交点之后的条目，被挡住时留下的差不多就是那一点之后的条目。常见原因是能投票、存数据的成员凑不够 majority，比如 PSA 里从节点挂了；看 `mt.repl()` 的 `majorityLagSecs` 和 `mt.rsconf()`。
+2. **稳定 checkpoint**：同上。提交点是新的而 checkpoint 落后，看 mongod 日志里和 checkpoint 有关的报错。
+3. **最短保留时间**（4.4 起）：设了 `oplogMinRetentionHours`，窗口没超出它。
+4. **都不成立**：写明官方版本里的原因都不成立。`otherParams` 不为空时说明这些参数可能改了上限规则，`fill` 按 `maxSize` 算不一定是真正的上限；`serverStatus` 没有 `oplogTruncation` 时说明截断的逻辑可能改过；两者都没有时，提醒截断要等再写满一个截断点（上限的 1/100～1/10）才触发，大量写入以后没有新写入时会暂时超出，一直这样就看 mongod 日志。
+
+WiredTiger 按截断点整段删，正常也会略超上限，所以门槛是 110%。没超出上限、但 4.0 起提交点或稳定 checkpoint 落后 1 小时以上时，也提示 oplog 会超出上限。3.6 截断时不看提交点，不做这两种判断。
+
+提交点卡住时（三成员 PSA，停掉从节点后写入 95 MB，4.0）：
+
+```
+> mt.oplog()
+-- rs.printReplicationInfo(); rs.status(); db.serverStatus(); getCmdLineOpts; getParameter: '*'; local dbStats
+ maxLogical: 50.0 MB
+usedLogical: 95.0 MB
+       fill: 190.0%
+       disk: 5.6 MB
+ firstEvent: 2026-12-05 09:37:08
+  lastEvent: 2026-12-05 09:37:59
+     window: 51s (0.01 h)
+        now: 2026-12-05 09:38:03.929
+
+── oplog 截断 ──
+        commitPoint: 2026-12-05 09:37:20（落后最新一条 39s）
+   stableCheckpoint: 2026-12-05 09:37:20（落后最新一条 39s）
+majorityReadConcern: 开
+        truncations: 0 次，共 0 ms（启动以来，已运行 1m 3s）
+                 fs: 已用 46.5 GB / 85.5 GB（54.3%）；oplog 在磁盘上 5.6 MB（占 0.0%）
+startup.oplogSizeMB: 50
+注意：oplog 是配置上限的 1.9 倍；提交点落后最新一条 39s：4.0 起 oplog 不删提交点之后的条目；看 mt.repl() 的 majorityLagSecs，mt.rsconf() 看能投票、存数据的成员够不够 majority
+```
 
 ## mt.shards()：分片集群
 

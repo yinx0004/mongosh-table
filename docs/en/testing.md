@@ -57,6 +57,12 @@ MONGO_SHELL=mongo test/concern.sh mongo:4.2
 ```
 
 ```bash
+# oplog truncation (three-member PSA set, 50 MB oplog): normal truncation, the commit point stuck with the secondary stopped, oplogMinRetentionHours from 4.4
+test/oplog.sh mongo:8.0
+MONGO_SHELL=mongo test/oplog.sh mongo:4.0
+```
+
+```bash
 # what metrics.commands counts as failed (tests MongoDB itself, not run in CI; results in docs/en/cmdstats-failed.md)
 test/cmdfail.sh mongo:3.6 mongo:4.4 mongo:8.0
 ```

@@ -1100,8 +1100,66 @@ run('mt.conns limits injected', function () {
   c = cn({ _conns: rl, _params: { ingressConnectionEstablishmentRateLimiterEnabled: false, ingressConnectionEstablishmentRatePerSec: 2147483647 } });
   print(!/ingressRateLimit|queuedForEstablishment/.test(c) ? 'ok limiter off' : c);
 }, ['ok set, high, rejected', 'ok thresholds, no rejected field', 'ok capped, override', 'ok not set, no hostInfo', 'ok rate limiter', 'ok limiter off']);
-run('mt.oplog', function () { mt.oplog(); }, ['-- rs.printReplicationInfo()', 'maxLogical: ', 'usedLogical: ', 'fill: ', 'disk: ', 'firstEvent: ', 'window: ',
-  'oplog 还没写满（用了 ', '不到 1 小时，估不出写满后能覆盖多久']);
+run('mt.oplog', function () { mt.oplog(); }, ['-- rs.printReplicationInfo(); rs.status(); db.serverStatus()', 'maxLogical: ', 'usedLogical: ', 'fill: ', 'disk: ', 'firstEvent: ', 'window: ',
+  'oplog 还没写满（用了 ', '不到 1 小时，估不出写满后能覆盖多久', '── oplog 截断 ──', 'commitPoint: ', 'majorityReadConcern: 开', 'truncations: ', ' 次，共 ', 'fs: 已用 ', 'startup.oplogSizeMB: ']
+  .concat(VER[0] >= 4 ? ['stableCheckpoint: '] : []));
+// 官方版本上 otherParams 为空：名字带 oplog 的参数都在 OPLOG_PARAMS 里（新版本加了参数时这里会失败，补进名单）；
+// 也没有改过默认值的截断参数（params），所以不提示
+run('mt.oplog: official build', function () {
+  var out = capOut(function () { mt.oplog({ showCmd: false }); });
+  print(!/otherParams|params\.|注意：/.test(out) ? 'ok official' : out);
+}, ['ok official']);
+// 截断部分的判断，注入各命令的结果。t0 = 2026-12-05 07:15:15 UTC；cs 是 local.oplog.rs 的 collStats
+var otT0 = 1796454915, otGB = 1073741824;
+function otSim(x) {
+  var base = {
+    ver: '4.0.13', first: Timestamp(otT0 - 170 * 86400, 1), last: Timestamp(otT0, 1),
+    cs: { size: 537.6 * otGB, maxSize: 147000 * 1048576, storageSize: 177.1 * otGB },
+    status: { ok: 1, optimes: { lastCommittedOpTime: { ts: Timestamp(otT0, 1), t: 1 } }, lastStableCheckpointTimestamp: Timestamp(otT0 - 40, 1) },
+    ss: { ok: 1, uptime: 109440, storageEngine: { supportsCommittedReads: true }, oplogTruncation: { truncateCount: 12, totalTimeTruncatingMicros: 3200000 } },
+    dbStats: { ok: 1, fsUsedSize: 210 * otGB, fsTotalSize: 500 * otGB },
+    cmdline: { ok: 1, parsed: { replication: { oplogSizeMB: 147000 } } },
+    params: { ok: 1, bgSyncOplogFetcherBatchSize: 13981010, minOplogTruncationPoints: 10 }
+  };
+  return capOut(function () { mt.oplog({ showCmd: false, _trunc: Object.assign(base, x || {}) }); });
+}
+function otHas(out, list, not) {
+  var miss = list.filter(function (x) { return out.indexOf(x) < 0; }), bad = (not || []).filter(function (x) { return out.indexOf(x) >= 0; });
+  return miss.length || bad.length ? 'missing ' + JSON.stringify(miss) + ' unexpected ' + JSON.stringify(bad) + '\n' + out : 'ok';
+}
+run('mt.oplog: truncation diagnosis', function () {
+  // 定制版本：提交点、checkpoint 都是新的，没有 oplogTruncation，带官方没有的参数
+  print(otHas(otSim({ ss: { ok: 1, uptime: 109440, storageEngine: { supportsCommittedReads: true } },
+    params: { ok: 1, bgSyncOplogFetcherBatchSize: 13981010, cappedOplogByDiskSpaceOnly: true, maxPctOplogStorageDiskSpace: 0.7, minOplogTruncationPoints: 10 } }), [
+    'fill: 374.5%', 'commitPoint: 2026-12-05 07:15:15（落后最新一条 0s）', 'stableCheckpoint: 2026-12-05 07:14:35（落后最新一条 40s）', 'majorityReadConcern: 开',
+    'truncations: （这个版本的 serverStatus 没有 oplogTruncation）', 'fs: 已用 210.0 GB / 500.0 GB（42.0%）；oplog 在磁盘上 177.1 GB（占 35.4%）', 'startup.oplogSizeMB: 147000',
+    'otherParams.cappedOplogByDiskSpaceOnly: true', 'otherParams.maxPctOplogStorageDiskSpace: 0.7',
+    '注意：oplog 是配置上限的 3.7 倍；官方版本里会挡住截断的原因都不成立：提交点、稳定 checkpoint 都是新的，也没设 oplogMinRetentionHours；这个版本的 serverStatus 没有 oplogTruncation（官方 3.6～8.0 都有），截断的逻辑可能改过',
+    '注意：otherParams 里的参数不在官方 3.6～8.0 的参数名单里'], ['bgSyncOplogFetcherBatchSize', 'params.minOplogTruncationPoints', '截断要等再写满']));
+  // 提交点卡在 170 天前
+  print(otHas(otSim({ status: { ok: 1, optimes: { lastCommittedOpTime: { ts: Timestamp(otT0 - 169 * 86400, 1), t: 1 } }, lastStableCheckpointTimestamp: Timestamp(otT0 - 169 * 86400, 1) } }), [
+    'truncations: 12 次，共 3s（启动以来，已运行 1d 6h 24m）', '注意：oplog 是配置上限的 3.7 倍；提交点落后最新一条 169d 0h 0m：4.0 起 oplog 不删提交点之后的条目'], ['otherParams', '稳定 checkpoint 落后']));
+  // 只有 checkpoint 卡住
+  print(otHas(otSim({ status: { ok: 1, optimes: { lastCommittedOpTime: { ts: Timestamp(otT0, 1), t: 1 } }, lastStableCheckpointTimestamp: Timestamp(otT0 - 169 * 86400, 1) } }), [
+    '；稳定 checkpoint 落后最新一条 169d 0h 0m：4.0 起 oplog 不删它之后的条目']));
+  // 3.6 不会因为提交点超出上限：不说是提交点
+  print(otHas(otSim({ ver: '3.6.23', status: { ok: 1, optimes: { lastCommittedOpTime: { ts: Timestamp(otT0 - 169 * 86400, 1), t: 1 } } } }), [
+    '官方版本里会挡住截断的原因都不成立', '；截断要等再写满一个截断点（上限的 1/100～1/10）才触发'], ['提交点落后', 'stableCheckpoint']));
+  // 4.4 起的最短保留时间：窗口 170 小时，保留 200 小时
+  print(otHas(otSim({ ver: '4.4.30', first: Timestamp(otT0 - 170 * 3600, 1), ss: { ok: 1, uptime: 600, storageEngine: { supportsCommittedReads: true }, oplogTruncation: { truncateCount: 0, totalTimeTruncatingMicros: 0, oplogMinRetentionHours: 200 } } }), [
+    'minRetentionHours: 200', 'truncations: 0 次，共 0 ms', '注意：oplog 是配置上限的 3.7 倍；设了 oplogMinRetentionHours = 200：不到 200 小时的条目不删']));
+  // 没超出上限，但提交点落后 2 小时
+  print(otHas(otSim({ cs: { size: 50 * otGB, maxSize: 147000 * 1048576, storageSize: 20 * otGB }, status: { ok: 1, optimes: { lastCommittedOpTime: { ts: Timestamp(otT0 - 7200, 1), t: 1 } }, lastStableCheckpointTimestamp: Timestamp(otT0 - 7200, 1) } }), [
+    '注意：提交点落后最新一条 2h 0m：oplog 不删它之后的条目，写入继续下去会超出配置的上限'], ['配置上限的']));
+  // 读不到：rs.status() 没权限、getParameter 失败；超出上限时说判断不了
+  print(otHas(otSim({ status: { ok: 0, code: 13, codeName: 'Unauthorized', errmsg: 'not authorized' }, params: { ok: 0, code: 59, codeName: 'CommandNotFound', errmsg: 'no such command' } }), [
+    'commitPoint: （读不到：没有 replSetGetStatus 的权限）', 'params: （读不到：getParameter 失败：CommandNotFound）', '；读不到 rs.status()，判断不了是什么挡住了截断'], ['stableCheckpoint']));
+  // 改过的截断参数、用 replSetResizeOplog 改过的上限、没设 oplogSizeMB、Timestamp(0, 0) 的 checkpoint
+  print(otHas(otSim({ params: { ok: 1, minOplogTruncationPoints: NumberLong(20), oplogTruncationPointSizeMB: 0 }, cmdline: { ok: 1, parsed: { replication: { oplogSizeMB: 1000 } } },
+    status: { ok: 1, optimes: { lastCommittedOpTime: { ts: Timestamp(otT0, 1), t: 1 } }, lastStableRecoveryTimestamp: Timestamp(0, 0) } }), [
+    'params.minOplogTruncationPoints: 20', 'startup.oplogSizeMB: 1000（现在的上限是 143.6 GB：用 replSetResizeOplog 改过）', 'stableCheckpoint: 还没有'], ['oplogTruncationPointSizeMB']));
+  print(otHas(otSim({ cmdline: { ok: 1, parsed: {} } }), ['startup.oplogSizeMB: （没设：默认是磁盘可用空间的 5%，990 MB～50 GB）']));
+}, ['ok', 'ok', 'ok', 'ok', 'ok', 'ok', 'ok', 'ok', 'ok']);
 // Some servers (6.0.28 on GitHub's x86 runners) return hostInfo without `extra`, so maxOpenFiles is only expected when it is there.
 var hostExtra = db.adminCommand({ hostInfo: 1 }).extra || {};
 run('mt.host', function () { mt.host(); }, ['-- db.hostInfo()', 'host.hostname: ', 'host.platform: 容器（', 'mongod 是 1 号进程', 'host.cpuCores: ', 'host.memory: ', 'os.type: Linux',
