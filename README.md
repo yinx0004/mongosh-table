@@ -52,7 +52,7 @@ mongosh "mongodb://user@host:27017/admin" /path/to/mongotab.js --shell
 load('/path/to/mongotab.js')
 ```
 
-生产上建议用固定的版本：把链接里的 `latest/download` 换成 `download/v1.0.2` 这样的版本号，每个版本页面上都列了 SHA-256。跳板机连不了外网、Windows 路径、老的 `mongo` shell、MongoDB 4.0 见[安装和加载](docs/zh/install.md)。
+生产上建议用固定的版本：把链接里的 `latest/download` 换成 `download/v1.1.0` 这样的版本号，每个版本页面上都列了 SHA-256。跳板机连不了外网、Windows 路径、老的 `mongo` shell、MongoDB 4.0 见[安装和加载](docs/zh/install.md)。
 
 ## 用法速查
 
