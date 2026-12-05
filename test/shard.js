@@ -247,13 +247,20 @@ run('mongos: mt.check', function () {
   print(/\| 分片 +\| OK +\| 3 个分片，都有主节点 /.test(out) ? 'shards ok' : out);
   print(/\| 其他 mongos +\| OK +\| 1 个在 ping /.test(out) ? 'routers ok' : out);
   print(/\| 均衡器 +\| INFO +\| off /.test(out) ? 'balancer off' : out);
+  // 配置服务器只有一个成员；shard.sh 和前面的测试迁移过块；7.0 起没有 config.locks
+  var v7 = /^([7-9]|\d\d)\./.test(db.version());
+  print(/\| 配置服务器成员数 +\| WARN +\| 1 个成员 /.test(out) ? 'cfg members' : out);
+  // 前面的 mt.balancer aborted 往排空中的 sh3 迁块：6.0 起记一条 aborted（6.0、8.0.4 实测），这一项是 WARN
+  print(/\| 近 24 小时的迁移 +\| (OK +\| \d+ 次|WARN +\| \d+ 次，失败 1 次：aborted) /.test(out) ? 'migrations' : out);
+  print(/\| 元数据规模 +\| INFO +\| chunks \d+（/.test(out) ? 'meta' : out);
+  print((v7 ? /\| 分布式锁 +\| SKIP +\| 7\.0 起/ : /\| 分布式锁 +\| OK +\| 没有持有中的 /).test(out) ? 'locks' : out);
   print(/\| 长时间运行的操作 +\| (OK|SKIP) /.test(out) && /\| 连接数 +\| OK /.test(out) ? 'ops conns' : out);
   print(!/\| (FCV 版本|缓存使用率|磁盘空间|副本集成员|TTL 线程|profiler) /.test(out) ? 'no mongod rows' : out);
   out = capOut(function () { mt.status({ showCmd: false, interval: 0 }); });
   // numHostsTargeted 4.0 起才有，3.6 没有 allShards 这一行
   var v36 = db.version().indexOf('3.6') === 0;
   print(/\n +sharding\.configLag: \d+s\n/.test(out) && /\n +sharding\.staleConfig: \d+\n/.test(out) && /\n +sharding\.allShards: /.test(out) !== v36 ? 'status sharding' : out);
-}, ['head', 'cfg ok', 'shards ok', 'routers ok', 'balancer off', 'ops conns', 'no mongod rows', 'status sharding']);
+}, ['head', 'cfg ok', 'shards ok', 'routers ok', 'balancer off', 'cfg members', 'migrations', 'meta', 'locks', 'ops conns', 'no mongod rows', 'status sharding']);
 
 // mt.cmds() 里的 runsOn 和实际行为对得上（test/lib.js 的 topoCheck）
 run('topology labels: mongos', function () { topoCheck('mongos', 'zh'); }, ['topology labels match on mongos']);

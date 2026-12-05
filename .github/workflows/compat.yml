@@ -91,8 +91,10 @@ jobs:
 
   # mt.shards(), mt.balancer(), mt.pool() and the mongos behaviour of the others, on a
   # throwaway sharded cluster (config server, three shards, mongos; see
-  # test/shard.sh), then again with one shard stopped (test/shard-down.js) and
-  # with the config server stopped as well (test/shard-cfgdown.js).
+  # test/shard.sh), mt.check() directly on the config server, with a stalled
+  # migration holding a distributed lock on 3.6-6.0 (test/shard-cfg.js), then again
+  # with one shard stopped (test/shard-down.js) and with the config server stopped
+  # as well (test/shard-cfgdown.js).
   sharded:
     name: sharded ${{ matrix.mongodb }} / ${{ matrix.shell }}
     runs-on: ubuntu-latest

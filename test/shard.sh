@@ -31,7 +31,7 @@ shell=${MONGO_SHELL:-$(docker run --rm --entrypoint sh "$client" -c 'command -v 
 
 cleanup() {
   # -v: also remove the anonymous /data/db volumes
-  docker rm -f -v "$name-cfg" "$name-sh1" "$name-sh2" "$name-sh3" "$name-mongos" >/dev/null 2>&1 || true
+  docker rm -f -v "$name-cfg" "$name-sh1" "$name-sh2" "$name-sh3" "$name-mongos" "$name-mv" >/dev/null 2>&1 || true
   docker network rm "$net" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
@@ -99,9 +99,25 @@ msh "$name-mongos" --eval "
 
 msh "$name-mongos" "$script"
 
-# With the default script, also stop sh3 and check how mt.pool() shows a shard
-# that cannot be reached (test/shard-down.js).
+# With the default script, also check mt.check() directly on the config server
+# (test/shard-cfg.js), then stop sh3 and check how mt.pool() shows a shard that
+# cannot be reached (test/shard-down.js).
 if [ $# -lt 3 ]; then
+  msh "$name-cfg" test/shard-cfg.js
+  # 3.6-6.0: stall a migration (its recipient sh2 is fsyncLocked) so that it holds
+  # the collection's distributed lock, then let it finish. The chunk stays on sh2:
+  # moving it back would wait for sh1's orphan cleanup (orphanCleanupDelaySecs,
+  # 15 minutes on 4.0), and the later scripts do not depend on where it is.
+  if ! msh "$name-cfg" --eval "print(/^([7-9]|[0-9][0-9])\./.test(db.version()))" | grep -q true; then
+    msh "$name-sh2" --eval "db.fsyncLock()" >/dev/null
+    docker run -d --name "$name-mv" --network "$net" --entrypoint "$shell" "$client" --quiet "mongodb://$name-mongos:27017/test" \
+      --eval "db.adminCommand({moveChunk: 'shop.orders', find: {customerId: 50}, to: 'sh2'})" >/dev/null
+    wait_for "$name-cfg" 'db.getSiblingDB("config").locks.find({_id: "shop.orders", state: 2}).itcount() === 1'
+    msh "$name-cfg" --eval "var PHASE='lock'" test/shard-cfg.js
+    msh "$name-sh2" --eval "db.fsyncUnlock()" >/dev/null
+    docker wait "$name-mv" >/dev/null
+    docker rm "$name-mv" >/dev/null
+  fi
   docker stop "$name-sh3" >/dev/null
   msh "$name-mongos" test/shard-down.js
   # Then the config server too: mt.check() should not wait on it (test/shard-cfgdown.js)

@@ -28,9 +28,10 @@ run('config down: mt.check', function () {
   print(/\| 分片 +\| CRIT +\| 3 个分片：sh3 都连不上（没读到 listShards，分片取自 connPoolStats） /.test(o) ? 'shards from pool' : o);
   print(/\| 其他 mongos +\| UNKNOWN +\| 没查：配置服务器的成员都连不上 /.test(o) ? 'routers skipped' : o);
   print(/\| 均衡器 +\| UNKNOWN +\| 没查：配置服务器的成员都连不上 /.test(o) ? 'balancer skipped' : o);
+  print(/\| 近 24 小时的迁移 +\| UNKNOWN +\| 没查：配置服务器的成员都连不上 /.test(o) && /\| 元数据规模 +\| UNKNOWN +\| 没查：/.test(o) ? 'config db skipped' : o);
   print(/检查不完整/.test(o) ? 'incomplete' : o);
   print(ms < 25000 ? 'bounded' : 'took ' + ms + ' ms\n' + o);
-}, ['cfg crit', 'shards from pool', 'routers skipped', 'balancer skipped', 'incomplete', 'bounded']);
+}, ['cfg crit', 'shards from pool', 'routers skipped', 'balancer skipped', 'config db skipped', 'incomplete', 'bounded']);
 run('config down: mt.status', function () {
   var o = capOut(function () { mt.status({ showCmd: false, interval: 0 }); });
   var m = /\n +sharding\.configLag: (\S+)\n/.exec(o);
