@@ -188,6 +188,14 @@ run('mt.balancer newest first', function () {
 // 经 mongos 看不到各分片打开了多少文件：逐个集合查的命令照常出结果，表下写明打开文件数保护不可用
 run('mongos: mt.colls open file guard off', function () { mt.colls('shop', { showCmd: false }); }, [
   '| orders ', '打开文件数保护不可用（serverStatus 里没有 WiredTiger 打开的文件数：连的是 mongos，或者存储引擎不是 WiredTiger）']);
+// 数据文件：经 mongos 时每个分片一份（各分片主节点上的），带 shard 列；文件 → 集合要直连 mongod
+run('mongos: mt.idx data files', function () {
+  var out = capOut(function () { mt.idx('shop.orders', { showCmd: false }); });
+  var sec = out.split('── 数据文件（各分片主节点 dbPath 下的：分片的其他成员上文件名不一样） ──')[1] || '';
+  print(/\| shard +\| kind +\| name +\| file +\|/.test(sec) ? 'shard column' : out);
+  print(['sh1', 'sh2'].every(function (s) { return new RegExp('\\| ' + s + ' +\\| collection +\\| +\\| collection-\\d+--?\\d+\\.wt +\\|').test(sec) && new RegExp('\\| ' + s + ' +\\| index +\\| _id_ +\\| index-').test(sec); }) ? 'per shard' : out);
+}, ['shard column', 'per shard']);
+run('mongos: mt.colls file', function () { mt.colls({ file: 'collection-7-123.wt' }); }, ['mongotab: mt.colls({file}) 要直连文件所在的 mongod：文件名每个节点不一样，当前连的是 mongos']);
 run('mongos: mt.elections', function () { mt.elections(); }, ['mt.elections() 要连到副本集成员上执行，当前连的是 mongos']);
 run('mongos: mt.balancer help', function () { mt.help('balancer'); }, ['mt.balancer() — ', 'MySQL: sh.status() migration results']);
 

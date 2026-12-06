@@ -290,12 +290,44 @@ jobs:
           if [ "${{ matrix.shell }}" = mongo ]; then export MONGO_SHELL=mongo; fi
           test/oplog.sh mongo:${{ matrix.mongodb }} ${{ matrix.client }}
 
+  # Data file names against the files on disk (test/files.sh): a primary with
+  # the default layout and a secondary with --directoryperdb
+  # --wiredTigerDirectoryForIndexes. $listCatalog from 6.0, $collStats before.
+  files:
+    name: files ${{ matrix.mongodb }} / ${{ matrix.shell }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - mongodb: '3.6'
+            shell: mongo
+            client: mongo:3.6
+          - mongodb: '4.0'
+            shell: mongo
+            client: mongo:4.0
+          - mongodb: '4.4'
+            shell: mongosh 1.x
+            client: mongo:6.0.4   # mongosh 1.8.0
+          - mongodb: '6.0'
+            shell: mongosh 1.x
+            client: mongo:6.0.4   # mongosh 1.8.0
+          - mongodb: '8.0'
+            shell: mongosh 2.x
+            client: mongo:8.0
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run test/files.js
+        run: |
+          if [ "${{ matrix.shell }}" = mongo ]; then export MONGO_SHELL=mongo; fi
+          test/files.sh mongo:${{ matrix.mongodb }} ${{ matrix.client }}
+
   # One stable check name for branch protection, so the jobs above can change
   # without editing the required checks.
   compat:
     name: compat
     if: always()
-    needs: [test, format, legacy, sharded, auth, flow, isync, concern, rsfail, oplog]
+    needs: [test, format, legacy, sharded, auth, flow, isync, concern, rsfail, oplog, files]
     runs-on: ubuntu-latest
     steps:
       - name: All jobs passed
@@ -310,3 +342,4 @@ jobs:
           test "${{ needs.concern.result }}" = success
           test "${{ needs.rsfail.result }}" = success
           test "${{ needs.oplog.result }}" = success
+          test "${{ needs.files.result }}" = success

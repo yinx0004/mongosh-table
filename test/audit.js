@@ -102,6 +102,7 @@ var calls = [
   ['mt.bigdocs(coll)', function () { mt.bigdocs(ad.c); }],
   ['mt.bigdocs(view)', function () { mt.bigdocs(ad.v); }],
   ['mt.idx(coll)', function () { mt.idx(ad.c); }],
+  ['mt.colls({file})', function () { mt.colls({ file: 'collection-99999-1.wt WiredTiger.wt' }); }],
   ['mt.planCache(coll)', function () { mt.planCache(ad.c); }],
   ['mt.unusedIdx()', function () { mt.unusedIdx(); }],
   ["mt.unusedIdx('mtaudit')", function () { mt.unusedIdx('mtaudit', { days: 0 }); }],

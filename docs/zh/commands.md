@@ -54,12 +54,12 @@ true
 | command                     | cost | mysql                            | description                                                                                                                             |
 +-----------------------------+------+----------------------------------+-----------------------------------------------------------------------------------------------------------------------------------------+
 | mt.dbs()                    | L2   | SHOW DATABASES                   | 各库占用的磁盘空间                                                                                                                      |
-| mt.colls('db')              | L3   | SHOW TABLE STATUS                | 各集合文档数、数据和索引大小，大的在前；默认当前库                                                                                      |
+| mt.colls('db')              | L3   | SHOW TABLE STATUS                | 各集合文档数、数据和索引大小，大的在前；默认当前库；`{file}` 按数据文件名找集合                                                         |
 | mt.desc('coll')             | L3   | DESC t                           | 集合的字段结构：抽样文档，列出每个字段的类型、出现比例和示例（数组列出抽到的最长有几项），加上集合选项、校验规则和索引；sample 抽样条数 |
 | mt.bigdocs('coll', {minKB}) | L3   | AVG_ROW_LENGTH / blob sizes      | 集合里的大文档：抽样看文档大小的分布（p50、p95、最大）和最大的几个 _id；sample 抽样条数，minKB 只列这么大以上的                         |
 | mt.frag('db')               | L3   | TABLES.DATA_FREE                 | 各集合删数据后可回收的磁盘空间，多的在前；默认当前库                                                                                    |
 | mt.cache('db')              | L3   | sys.innodb_buffer_stats_by_table | 各集合占用的 WiredTiger 缓存，多的在前；默认所有库                                                                                      |
-| mt.idx('coll')              | L2   | SHOW INDEX FROM t                | 索引的键、大小、使用次数和选项                                                                                                          |
+| mt.idx('coll')              | L2   | SHOW INDEX FROM t                | 索引的键、大小、使用次数和选项，以及数据文件                                                                                            |
 | mt.unusedIdx('db')          | L3   | sys.schema_unused_indexes        | 没被用过的索引（ops = 0），大的在前；默认所有用户库                                                                                     |
 | mt.dupIdx('db')             | L3   | sys.schema_redundant_indexes     | 冗余索引：键是另一个索引的前缀，如 {a: 1} 被 {a: 1, b: 1} 覆盖；默认所有用户库                                                          |
 | mt.ttl('db', {detail})      | L3   | information_schema.EVENTS        | TTL 索引：过期时间，以及 TTL 线程的状态；detail 再取各索引最早的一条、超期了多久；interval 看整个实例每秒删了多少；默认所有库           |
