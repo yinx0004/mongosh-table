@@ -57,6 +57,37 @@ It runs `$collStats` for each collection (views are skipped) and sorts by `disk 
 3 rows in set
 ```
 
+### Finding the collection of a file: `mt.colls({file})`
+
+When `iostat`, `lsof` or `du` shows files like `collection-38-1853….wt` or `index-40-….wt` and you want to know which collection or index they belong to:
+
+```js
+mt.colls({file: 'collection-38-1853230862393517226.wt'})
+mt.colls({file: ['/data/db/index-40-1853230862393517226.wt', 'index-39-1853230862393517226']})
+mt.colls({file: `<paste the output of ls -l or du>`})
+mt.colls('shop', {file: '...'})    // look in one database only
+```
+
+- One file name, an array, or a whole `ls -l` / `du` output: it is split on white space and commas, and when that gives several words only those that look like data file names are kept (sizes, dates and permissions are skipped, and a note says how many). `.wt` and the path in front are optional. With `--directoryperdb --wiredTigerDirectoryForIndexes` the files are `shop/collection/7-….wt` and `shop/index/9-….wt`; the full path and the `7-….wt` that `ls` prints inside the directory both match.
+- Without a database it looks through the whole instance, including `admin`, `config` and `local`.
+- **From 6.0** it runs one `$listCatalog` (the server keeps only the files asked for), which opens no data files (18 ms with 10,000 collections, measured on 8.0.4). It needs the `readAnyDatabase` or `backup` role; without it a note says so and it does the following instead.
+- **Before 6.0** (and without that role) it runs `$collStats` on each collection, with the same `maxColls`, `budgetMs` and open-file guard as `mt.colls()`, and stops once every file is found. Each collection looked at has its file and all its index files opened (300 collections with one secondary index each: open files went from 11 to 911, measured on 4.0–8.0.4).
+- Files that are not collections, such as `WiredTiger.wt`, `WiredTigerHS.wt` (older versions, 4.4+), `WiredTigerLAS.wt` (older versions spilled out of the cache, 4.0–4.2), `_mdb_catalog.wt`, `sizeStorer.wt`, the journal `WiredTigerLog.*` and `internal-*.wt` (internal temporary tables), are explained without sending a command.
+- **File names differ on each node**: the same collection has other file names on the primary and on a secondary, and collections created after a restart get a new suffix with the counter starting from 0 again. So look on the node whose disk holds the file; it does not run on a mongos. For files not found a note lists the possible reasons: a file of another node, not every collection looked at, or a collection dropped recently (the file stays on disk for a while after the drop: a few seconds on 4.0, until the next checkpoint on 4.2 and 4.4, and from 5.0 until the first checkpoint after `minSnapshotHistoryWindowInSeconds`, 300 seconds by default; it cannot be looked up meanwhile).
+
+```
+> mt.colls({file: 'collection-38-1853230862393517226.wt index-40-1853230862393517226.wt WiredTigerHS.wt'})
+-- db.getSiblingDB('admin').aggregate([{$listCatalog: {}}, {$match: ident / idxIdent}])
++--------------------------------------+-------------+------------+-----------+--------------------------------------+
+| file                                 | ns          | kind       | index     | note                                 |
++--------------------------------------+-------------+------------+-----------+--------------------------------------+
+| collection-38-1853230862393517226.wt | shop.orders | collection |           |                                      |
+| index-40-1853230862393517226.wt      | shop.orders | index      | orderNo_1 |                                      |
+| WiredTigerHS.wt                      |             | internal   |           | older versions (history store, 4.4+) |
++--------------------------------------+-------------+------------+-----------+--------------------------------------+
+3 rows in set
+```
+
 ## mt.desc(): field structure of a collection
 
 Like MySQL's `DESC t`. MongoDB has no fixed schema, so it samples documents and shows what type each field actually has and how many documents have it.
@@ -231,7 +262,7 @@ mt.idx('shop.orders')     // another database
 mt.idx(db.orders)         // a collection object
 ```
 
-It uses `getIndexes()` for the definitions, `$indexStats` for usage and `$collStats` for each index's size.
+It uses `getIndexes()` for the definitions, `$indexStats` for usage and `$collStats` for each index's size and for the data files of the collection and its indexes.
 
 | Column | Meaning |
 |---|---|
@@ -254,7 +285,21 @@ It uses `getIndexes()` for the definitions, `$indexStats` for usage and `$collSt
 | ttl_createdAt         | {createdAt: 1}             | 232.0 KB |   0 | 2026-11-22 10:33:41.121 | ttl=315360000s |
 +-----------------------+----------------------------+----------+-----+-------------------------+----------------+
 4 rows in set
+
+── Data files (under dbPath, on this node: the same collection has other file names on other members) ──
++------------+-----------------------+--------------------------------------+
+| kind       | name                  | file                                 |
++------------+-----------------------+--------------------------------------+
+| collection |                       | collection-38-1853230862393517226.wt |
+| index      | _id_                  | index-39-1853230862393517226.wt      |
+| index      | orderNo_1             | index-40-1853230862393517226.wt      |
+| index      | status_1_createdAt_-1 | index-43-1853230862393517226.wt      |
+| index      | ttl_createdAt         | index-45-1853230862393517226.wt      |
++------------+-----------------------+--------------------------------------+
+5 rows in set
 ```
+
+The last section lists the files of the collection and its indexes under dbPath (the `uri` from `$collStats` without `statistics:table:`, plus `.wt`). It sends no extra command, and file names are not cut short. The names are **this node's**; other members use other names. Through a mongos there is a `shard` column, with the files on each shard's primary. To go the other way, from a file name to the collection, use `mt.colls({file})`.
 
 ## mt.unusedIdx(): unused indexes
 

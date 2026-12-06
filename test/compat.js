@@ -985,6 +985,53 @@ run('mt.colls db handle', function () { mt.colls(tdb, { cols: 'name,count', show
 run('mt.idx', function () { mt.idx('orders'.length ? 'mtest.orders' : ''); }, ['| _id_ ', '{_id: 1}', '| disk ', '| orderNo_1 ', 'unique']);
 run('mt.idx coll object', function () { mt.idx(c, 'name,key,options'); }, ['| customer.name_1_createdAt_-1 | {customer.name: 1, createdAt: -1} |']);
 run('mt.idx missing', function () { mt.idx('nope_no_such'); }, ['mongotab: 集合 test.nope_no_such 不存在']);
+// 数据文件：mt.idx() 的一节和 $collStats 的 uri 对得上；mt.colls({file}) 反过来找。6.0 起走 $listCatalog，之前逐个集合查
+var ordFiles = (function () {
+  var st = c.aggregate([{ $collStats: { storageStats: {} } }]).toArray()[0].storageStats, f = function (u) { return u.replace(/^statistics:table:/, '') + '.wt'; };
+  return { coll: f(st.wiredTiger.uri), id: f(st.indexDetails._id_.uri), no: f(st.indexDetails.orderNo_1.uri) };
+})();
+var CAT60 = VER[0] >= 6;
+run('mt.idx data files', function () {
+  var out = capOut(function () { mt.idx(c, { showCmd: false }); });
+  print(out.indexOf('── 数据文件（dbPath 下，是这个节点上的：同一个集合在别的成员上文件名不一样） ──') >= 0 ? 'title' : out);
+  print(new RegExp('\\| collection \\|\\s+\\| ' + ordFiles.coll.replace(/[.-]/g, '\\$&') + ' +\\|').test(out) ? 'collection file' : ordFiles.coll + '\n' + out);
+  print(new RegExp('\\| index +\\| orderNo_1 +\\| ' + ordFiles.no.replace(/[.-]/g, '\\$&') + ' +\\|').test(out) ? 'index file' : out);
+  // 选列只管上面的索引表
+  var o2 = capOut(function () { mt.idx(c, 'name,key'); });
+  print(/\| name +\| key +\|\n/.test(o2) && o2.indexOf(ordFiles.no) > 0 ? 'cols only first table' : o2);
+}, ['title', 'collection file', 'index file', 'cols only first table']);
+run('mt.colls file', function () {
+  // 贴进来的 ls -l 片段：大小、日期跳过；完整路径、在目录里的 ls 都认；内部文件直接说明
+  var paste = '-rw------- 1 mongodb mongodb 36864 Dec  6 10:00 ' + ordFiles.coll + '\n/data/db/' + ordFiles.id + ', ' + ordFiles.no.replace(/\.wt$/, '') + ' WiredTiger.wt WiredTigerLog.0000000001 collection-99999-1.wt';
+  var out = capOut(function () { mt.colls({ file: paste }); });
+  print(out.indexOf(CAT60 ? "-- db.getSiblingDB('admin').aggregate([{$listCatalog: {}}, {$match: ident / idxIdent}])" : '-- every db: each collection aggregate([{$collStats: {storageStats: {}}}])') >= 0 ? 'path' : out);
+  print(new RegExp('\\| ' + ordFiles.coll.replace(/[.-]/g, '\\$&') + ' +\\| mtest\\.orders +\\| collection +\\|').test(out) ? 'collection' : out);
+  print(new RegExp('\\| /data/db/' + ordFiles.id.replace(/[.-]/g, '\\$&') + ' +\\| mtest\\.orders +\\| index +\\| _id_ ').test(out) ? 'full path' : out);
+  print(/\| orderNo_1 +\|/.test(out) ? 'no .wt' : out);
+  print(/\| WiredTiger\.wt +\| +\| internal +\| +\| WiredTiger 的元数据/.test(out) && /\| WiredTigerLog\.0000000001 +\| +\| internal +\| +\| 日志（journal）文件/.test(out) ? 'internal' : out);
+  print(/\| collection-99999-1\.wt +\| +\| +\| +\| 没找到 +\|/.test(out) && /注意：没找到的 1 个可能是：别的节点上的文件/.test(out) && /刚删掉的集合/.test(out) ? 'missing' : out);
+  print(/注意：跳过了 \d+ 个不像数据文件名的：-rw------- 1 mongodb mongodb 36864 …/.test(out) ? 'skipped' : out);
+}, ['path', 'collection', 'full path', 'no .wt', 'internal', 'missing', 'skipped']);
+// 只给一个库：别的库里的文件找不到；只有内部文件时不发命令
+run('mt.colls file in db', function () {
+  var out = capOut(function () { mt.colls('admin', { file: ordFiles.coll, showCmd: false }); });
+  print(/\| 没找到 +\|/.test(out) ? 'other db' : out);
+  var o2 = capOut(function () { mt.colls({ file: ['sizeStorer.wt', '_mdb_catalog.wt', 'internal-41-123.wt'] }); });
+  print(!/^-- /m.test(o2) && /各集合的文档数和数据量/.test(o2) && /MongoDB 目录/.test(o2) && /内部临时表/.test(o2) ? 'no command' : o2);
+}, ['other db', 'no command']);
+// 逐个集合查（6.0 之前）：maxColls 到了就停，写明；只查一个库
+run('mt.colls file limits', function () {
+  if (CAT60) { print('cut'); print('one db'); return; }
+  var out = capOut(function () { mt.colls({ file: 'collection-99999-1.wt', maxColls: 1, showCmd: false }); });
+  print(/只查了前 1\//.test(out) && /没查完所有集合/.test(out) ? 'cut' : out);
+  var o2 = capOut(function () { mt.colls('mtest', { file: ordFiles.coll }); });
+  print(/^-- db\.getSiblingDB\('mtest'\): each collection/m.test(o2) && !/只查了前/.test(o2) && /\| mtest\.orders +\|/.test(o2) ? 'one db' : o2);
+}, ['cut', 'one db']);
+run('mt.colls file bad', function () { mt.colls({ file: '' }); }, ["mongotab: mt.colls({file}) 需要文件名，例如 mt.colls({file: 'collection-7-3934045586231029179.wt'})；也可以是数组，或直接贴 ls 的输出"]);
+run('mt.colls file en', function () {
+  mt.config({ lang: 'en' });
+  try { mt.colls({ file: 'collection-99999-1.wt', showCmd: false }); } finally { mt.config({ lang: 'zh' }); }
+}, ['| not found |', 'Note: 1 not found. They may be: files of another node', 'collections dropped recently (the file stays on disk until ']);
 run('mt.conns', function () { mt.conns(); }, ['current: ', '| client ', '| conns |', 'limit: ', '（没设 maxIncomingConnections，由打开文件数上限决定）\n', 'used%: ',
   '-- db.serverStatus().connections; getCmdLineOpts: net; hostInfo: maxOpenFiles; ', '注意：没设 maxIncomingConnections 时，上限由 mongod 进程的打开文件数上限（ulimit -n）决定']);
 // mt.conns 分组：真实的（这个 shell 自己的连接有 appName 和 clientMetadata）；读 / 写 / 长操作的分法用 _ops 直接给 $currentOp 的结果
